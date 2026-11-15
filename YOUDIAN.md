@@ -21,3 +21,11 @@ frontend) loads it as its 3DS core.
 - `src/citra_libretro/core_settings.cpp` — Vulkan pipelines are built asynchronously
   (`async_shader_compilation`): built in the frame that first needed them, Luigi's Mansion 2 stood
   still for 26 s on an Adreno 740.
+- `src/citra_libretro/libretro_vk.cpp` — `CreateVulkanDevice` enables the extensions and features
+  `Instance::CreateDevice` goes on to use (it only detects under libretro and takes whatever the GPU
+  lists as enabled). With the handful enabled before, the renderer called into extensions the device
+  didn't have: undefined, and an AYN Thor (Adreno 740) restarted under Luigi's Mansion 2.
+- `src/core/memory.cpp`, `src/citra_libretro/citra_libretro.cpp` — unmapped accesses are logged 256
+  times at most; a game that draws no frame for 5 × 4 s is given up on (`Fatal Error: the game stopped
+  responding`) — it had kept the frontend inside `retro_run` for good.
+- `externals/dynarmic` — a coprocessor instruction without a handler is a no-op, not an assert.
