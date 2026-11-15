@@ -300,7 +300,6 @@ void AppLoader_NCCH::ParseRegionLockoutInfo(u64 program_id) {
                 made_for = 5;
                 break;
             case 'T':
-            case 'W':
                 made_for = 6;
                 break;
             default:

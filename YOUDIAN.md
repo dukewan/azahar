@@ -15,3 +15,9 @@ frontend) loads it as its 3DS core.
   (`Fatal Error: the game crashed`) and the last frame stays; it had gone on, a register dump logged
   every frame. The log filter is Warning, not Debug.
 - `src/common/error.cpp` — either `strerror_r` is taken (GNU's or XSI's), whatever the API level.
+- `src/common/file_util.cpp` — `IOFile::WriteImpl` under libretro's VFS takes `rfwrite`'s count as it
+  is (elements): divided by the element size again, every write of an object larger than a byte
+  counted as failed, so the disk shader cache wrote its version, said it failed and was never kept.
+- `src/citra_libretro/core_settings.cpp` — Vulkan pipelines are built asynchronously
+  (`async_shader_compilation`): built in the frame that first needed them, Luigi's Mansion 2 stood
+  still for 26 s on an Adreno 740.
