@@ -57,12 +57,17 @@
 
 class CitraLibRetro {
 public:
-    CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
+    // Warnings and errors only: at Debug every message was formatted first and dropped by the
+    // frontend after (several a frame in some games).
+    CitraLibRetro() : log_filter(Common::Log::Level::Warning) {}
 
     Common::Log::Filter log_filter;
     std::unique_ptr<EmuWindow_LibRetro> emu_window;
     bool game_loaded = false;
     bool first_run_loop = true;
+    // The game's own CPU stopped on an error (an undefined instruction, a jump to nowhere): said
+    // once, then the last frame stays — it had gone on, a register dump logged every frame.
+    bool game_crashed = false;
     struct retro_hw_render_callback hw_render{};
 };
 
@@ -224,6 +229,12 @@ void retro_run() {
         return;
     }
 
+    if (emu_instance->game_crashed) {
+        LibRetro::PollInput();
+        LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+        return;
+    }
+
     // Check to see if we actually have any config updates to process.
     if (LibRetro::HasUpdatedConfig()) {
         LibRetro::ParseCoreOptions();
@@ -305,6 +316,10 @@ void retro_run() {
                       errorContent + " in the transferable and pipeline folders in " +
                       FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir) + "vulkan";
                 break;
+            case Core::System::ResultStatus::ErrorCoreExceptionRaised:
+                msg = "Fatal Error: the game crashed (CPU exception)";
+                emu_instance->game_crashed = true;
+                break;
             default:
                 msg = "Fatal Error encountered (" + std::to_string(static_cast<int>(result)) +
                       "): " + errorContent;
@@ -312,6 +327,10 @@ void retro_run() {
             }
 
             LibRetro::DisplayMessage(msg.c_str());
+            if (emu_instance->game_crashed) {
+                LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+                return;
+            }
         }
     }
 }
@@ -505,6 +524,7 @@ void retro_reset() {
     Core::System::GetInstance().Shutdown();
     emu_instance->game_loaded = do_load_game();
     emu_instance->first_run_loop = true;
+    emu_instance->game_crashed = false;
 }
 
 /**

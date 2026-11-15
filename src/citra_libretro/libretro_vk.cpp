@@ -697,6 +697,11 @@ void PresentWindow::Present(Frame* frame) {
         return;
     }
 
+    // The frame's commands are handed to the worker thread (Scheduler::Flush): until it has given
+    // them to the queue, a frontend that reads the image right away (游典 copies it for OpenGL ES in
+    // its video callback) would get the frame before.
+    scheduler.WaitWorker();
+
     // CRITICAL: Use persistent struct to avoid stack lifetime issues!
     // RetroArch may cache this pointer for frame duping during pause
     persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
