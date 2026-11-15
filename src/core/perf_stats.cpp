@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include <algorithm>
 #include <chrono>
 #include <iterator>
@@ -111,6 +112,7 @@ void PerfStats::EndSystemFrame() {
 void PerfStats::EndGameFrame() {
     std::scoped_lock lock{object_mutex};
 
+    YD_COUNT(game_frames);
     game_frames += 1;
     total_game_frames += 1;
     PerfStats::game_frames_updated = true;

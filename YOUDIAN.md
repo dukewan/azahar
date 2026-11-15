@@ -29,3 +29,34 @@ frontend) loads it as its 3DS core.
   times at most; a game that draws no frame for 5 × 4 s is given up on (`Fatal Error: the game stopped
   responding`) — it had kept the frontend inside `retro_run` for good.
 - `externals/dynarmic` — a coprocessor instruction without a handler is a no-op, not an assert.
+- `src/core/hle/service/gsp/gsp_gpu.cpp` — a game seen to ask for the top screen twice within one
+  refresh (three refreshes of it) doesn't wait for the screen: from then on, once it has a frame
+  waiting to be shown, its render thread sleeps until the next refresh before its next command list
+  (and any game after 32 lists in a refresh). A 3DS holds such games back by how long its GPU takes;
+  here a list is done at once, and Monster Hunter 3G submitted 35 lists a refresh where the console
+  manages 5 — 43 a second at 4x on an Adreno 740, 15 in its opening film; 60 with this. Games that
+  wait for the screen themselves never ask twice and are untouched (a first rule — more than 4 lists
+  with a frame waiting — slowed Captain Toad and Crush 3D from 30 to 20).
+- `src/citra_libretro/citra_libretro.cpp` — a table of games a 3DS runs at 30 only because its GPU
+  needs two refreshes a frame (Luigi's Mansion 2): `delay_game_render_thread_us` for them, 6000.
+  Without it Luigi's Mansion 2 drew 60 frames a second at twice the work, 8 a second at 4x; 28–40 with.
+- `src/video_core/renderer_vulkan/vk_render_manager.cpp` — a render pass covers all its framebuffer
+  has been drawn in so far, not the draw's own rectangle: a moved viewport began a new pass.
+  `vk_rasterizer.cpp` — a draw that doesn't use the depth buffer (or the colour buffer) keeps the
+  attachments of the pass before it while that pass is open on the same buffers. Together: Luigi's
+  Mansion 2 from 82 render passes a frame to 10 (each pass a load and a store on a tiled GPU).
+- `src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp`, `vk_pipeline_cache.cpp`,
+  `vk_rasterizer.cpp` — a pipeline the driver refuses is logged and never bound (it ended the
+  process: `createGraphicsPipelineUnique: ErrorUnknown` on an Adreno 750); its vertex shader is
+  remembered and draws that would use it go through the software vertex shader.
+- `src/citra_libretro/libretro_vk.cpp`, `citra_libretro.cpp` — a lost Vulkan device no longer ends
+  the process: nothing more is submitted, waits are let go, and `retro_run` says
+  `Fatal Error: the graphics driver stopped (device lost)` (游典 then opens that game with OpenGL ES).
+- `src/common/yd_stats.h` and `YD_COUNT` / `YD_FLAG` where used — what a second of frames cost the
+  Vulkan renderer (passes, draws, flushes, downloads, time waited for the GPU, command lists, game
+  frames), logged while `/storage/emulated/0/youdian-romtest/stats` exists; nothing otherwise.
+  Experiments by a file there: `split_passes`, `no_sticky`, `no_frame_cap`, `skip_shadow`,
+  `skip_download`.
+
+游典 sets `citra_shaders_accurate_mul=disabled` (Azahar's Android default; the core's own default is
+enabled): with it Luigi's Mansion 2's vertex shaders took 1.5–6 s each to build on an Adreno 740.

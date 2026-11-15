@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <unistd.h>
+#include "common/yd_stats.h"
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -783,6 +785,18 @@ void PresentWindow::Present(Frame* frame) {
     // its video callback) would get the frame before.
     scheduler.WaitWorker();
 
+    {
+        static int checked = -1;
+        if (checked < 0) checked = access("/storage/emulated/0/youdian-romtest/stats", F_OK) == 0;
+        if (checked && YdStats::frames.fetch_add(1) + 1 >= 60) {
+            std::string line;
+#define X(name) line += fmt::format(#name "={} ", YdStats::name.exchange(0));
+            YD_STATS(X)
+#undef X
+            LOG_WARNING(Render_Vulkan, "stats/60 frames: {}", line);
+        }
+    }
+
     // CRITICAL: Use persistent struct to avoid stack lifetime issues!
     // RetroArch may cache this pointer for frame duping during pause
     persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
@@ -867,6 +881,15 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         return;
     }
 
+    // 游典: a lost device (an Adreno under Luigi's Mansion 2) had ended the process here. Nothing more
+    // is given to it; what waits for this work is let go, and retro_run tells the frontend.
+    if (YdStats::device_lost.load()) {
+        gpu_tick.store(signal_value, std::memory_order_release);
+        std::scoped_lock lock{free_mutex};
+        free_cv.notify_all();
+        return;
+    }
+
     cmdbuf.end();
 
     // Get a fence from the pool
@@ -900,7 +923,12 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         if (vulkan_intf->unlock_queue) {
             vulkan_intf->unlock_queue(vulkan_intf->handle);
         }
-        UNREACHABLE_MSG("Device lost during submit: {}", err.what());
+        LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+        YdStats::device_lost = true;
+        gpu_tick.store(signal_value, std::memory_order_release);
+        std::scoped_lock lock{free_mutex};
+        free_cv.notify_all();
+        return;
     } catch (...) {
         if (vulkan_intf->unlock_queue) {
             vulkan_intf->unlock_queue(vulkan_intf->handle);
@@ -935,13 +963,18 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
         }
 
         // Wait for fence (blocks only this background thread)
-        const vk::Result result = device.waitForFences(fence, true, UINT64_MAX);
-        if (result != vk::Result::eSuccess) {
-            LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
-        }
+        try {
+            const vk::Result result = device.waitForFences(fence, true, UINT64_MAX);
+            if (result != vk::Result::eSuccess) {
+                LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
+            }
 
-        // Reset fence and return to pool
-        device.resetFences(fence);
+            // Reset fence and return to pool
+            device.resetFences(fence);
+        } catch (const vk::SystemError& err) {
+            LOG_CRITICAL(Render_Vulkan, "Device lost while waiting: {}", err.what());
+            YdStats::device_lost = true;
+        }
 
         // Update GPU tick - signals main thread's Wait()
         gpu_tick.store(signal_value, std::memory_order_release);

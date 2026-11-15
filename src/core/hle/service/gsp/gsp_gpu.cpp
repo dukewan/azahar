@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include <span>
 #include <vector>
 #include <boost/serialization/base_object.hpp>
@@ -602,6 +603,16 @@ void GSP_GPU::UnregisterInterruptRelayQueue(Kernel::HLERequestContext& ctx) {
     LOG_DEBUG(Service_GSP, "called");
 }
 
+// 游典: see TriggerCmdReqQueue.
+static u64 yd_vblank_tick = 0;
+static u32 yd_lists = 0;
+static u32 yd_swaps = 0;      // times the game asked for the top screen within this refresh
+static u32 yd_dynamic = 0;    // refreshes it asked twice in (3: a game that doesn't wait)
+static bool yd_seen_dirty = false;
+static u8 yd_seen_index = 0;
+static bool yd_throttle = false;
+static u64 yd_delay_ns = 0;
+
 // Uncomment the following line to display the average delay calculated for every frame.
 // #define SHOW_AVERAGE_TIME_PER_FRAME
 
@@ -790,6 +801,12 @@ void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
         // Update the framebuffer if requested. Only the framebuffer info of the thread with the
         // GPU right is used.
         const u32 screen_id = (interrupt_id == InterruptId::PDC0) ? 0 : 1;
+        if (interrupt_id == InterruptId::PDC0) {
+            yd_vblank_tick = system.CoreTiming().GetTicks();
+            yd_lists = 0;
+            yd_swaps = 0;
+            yd_seen_dirty = false;
+        }
         auto info = GetFrameBufferInfo(thread_id_with_rights, screen_id);
         if (info.first || force_buffer_swap[screen_id]) {
             force_buffer_swap[screen_id] = false;
@@ -856,6 +873,31 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         }
 
         Command command = command_buffer->commands[command_buffer->index];
+        if (command.id == CommandId::SubmitCmdList) {
+            YD_COUNT(cmdlists);
+            // 游典: a game that doesn't wait for the screen (Monster Hunter 3G, Luigi's Mansion 2,
+            // Capcom's and Level-5's adventures) is held back on a 3DS by how long its GPU takes;
+            // here a command list is done at once, and such a game drew frame after frame inside
+            // one refresh — 35 lists where the console manages 5, twenty times the work for
+            // pictures nobody sees. A game seen to ask for the screen twice within one refresh is
+            // such a game: from then on, once it has a frame waiting to be shown, its render thread
+            // sleeps until the next refresh before it draws more. A game that waits for the screen
+            // itself never asks twice and is left alone.
+            yd_lists++;
+            const auto* top = GetFrameBufferUpdate(thread_id_with_rights, 0);
+            if (top->is_dirty != 0 && (!yd_seen_dirty || top->index != yd_seen_index)) {
+                yd_swaps++;
+                if (yd_swaps == 2 && yd_dynamic < 3) {
+                    yd_dynamic++;
+                }
+            }
+            yd_seen_dirty = top->is_dirty != 0;
+            yd_seen_index = top->index;
+            const bool hold = yd_dynamic >= 3 ? yd_swaps >= 1 : yd_swaps >= 2;
+            if ((hold || yd_lists > 32) && !YD_FLAG("no_frame_cap")) {
+                yd_throttle = true;
+            }
+        }
         if (command.id == CommandId::SubmitCmdList && !requires_delay &&
             Settings::values.delay_game_render_thread_us.GetValue() != 0) {
             requires_delay = true;
@@ -883,6 +925,22 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         }
     }
 
+    if (yd_throttle && !requires_delay) {
+        yd_throttle = false;
+        YD_COUNT(frame_caps);
+        const u64 elapsed = (system.CoreTiming().GetTicks() - yd_vblank_tick) % VideoCore::FRAME_TICKS;
+        yd_delay_ns = static_cast<u64>(static_cast<double>(VideoCore::FRAME_TICKS - elapsed) /
+                                       BASE_CLOCK_RATE_ARM11 * 1e9) +
+                      50'000;
+        ctx.RunAsync([](Kernel::HLERequestContext& ctx) { return static_cast<s64>(yd_delay_ns); },
+                     [](Kernel::HLERequestContext& ctx) {
+                         IPC::RequestBuilder rb(ctx, 1, 0);
+                         rb.Push(ResultSuccess);
+                     },
+                     false);
+        return;
+    }
+    yd_throttle = false;
     if (requires_delay) {
         ctx.RunAsync(
             [](Kernel::HLERequestContext& ctx) {

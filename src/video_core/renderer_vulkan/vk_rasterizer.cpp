@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include "common/alignment.h"
 #include "common/literals.h"
 #include "common/logging/log.h"
@@ -560,26 +561,60 @@ void RasterizerVulkan::DrawTriangles() {
 }
 
 bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
+    YD_COUNT(draws);
     MICROPROFILE_SCOPE(Vulkan_Drawing);
     SyncDrawState();
 
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
+    if (shadow_rendering && YD_FLAG("skip_shadow")) {
+        vertex_batch.clear();
+        return true;
+    }
     const bool has_stencil = regs.framebuffer.HasStencil();
 
     const bool write_color_fb = shadow_rendering || pipeline_info.GetFinalColorWriteMask(instance);
     const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
-    const bool using_color_fb =
+    bool using_color_fb =
         regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
-    const bool using_depth_fb =
+    bool using_depth_fb =
         !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+
+    // 游典: a draw that leaves the depth buffer alone (depth test and writes off — a game's 2D over
+    // its 3D) was given a framebuffer without it, and the next draw one with it again: a new render
+    // pass each time (Monster Hunter 3G: 230 a frame), which a phone's tiled GPU pays for with a
+    // load and a store of the whole picture. While the pass of the draw before is still open on the
+    // same buffers, the draw keeps that pass's attachments; its pipeline doesn't touch what it
+    // doesn't use.
+    {
+        const auto& fb_regs = regs.framebuffer.framebuffer;
+        const std::array<u32, 6> targets = {fb_regs.GetColorBufferPhysicalAddress(),
+                                            fb_regs.GetDepthBufferPhysicalAddress(),
+                                            static_cast<u32>(fb_regs.color_format.Value()),
+                                            static_cast<u32>(fb_regs.depth_format.Value()),
+                                            fb_regs.GetWidth(), fb_regs.GetHeight()};
+        const bool same_pass = !shadow_rendering && !last_shadow && targets == last_targets &&
+                               last_framebuffer &&
+                               renderpass_cache.OpenFramebuffer() == last_framebuffer &&
+                               !YD_FLAG("no_sticky");
+        if (same_pass) {
+            using_color_fb = using_color_fb || (last_color && targets[0] != 0);
+            using_depth_fb = using_depth_fb || (last_depth && targets[1] != 0);
+        }
+        last_targets = targets;
+        last_color = using_color_fb;
+        last_depth = using_depth_fb;
+        last_shadow = shadow_rendering;
+        last_framebuffer = vk::Framebuffer{};
+    }
 
     const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     const Framebuffer* framebuffer = fb_helper.Framebuffer();
     if (!framebuffer->Handle()) {
         return true;
     }
+    last_framebuffer = framebuffer->Handle();
 
     const auto draw_rect = fb_helper.DrawRect();
     if (draw_rect.GetArea() == 0) {
@@ -632,7 +667,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     if (accelerate) {
         succeeded = AccelerateDrawBatchInternal(is_indexed);
     } else {
-        pipeline_cache.BindPipeline(pipeline_info, true);
+        // 游典: a pipeline the driver refused is never bound; its draw is left out.
+        if (!pipeline_cache.BindPipeline(pipeline_info, true)) {
+            vertex_batch.clear();
+            return true;
+        }
 
         const u32 vertex_count = static_cast<u32>(vertex_batch.size());
         const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
@@ -702,7 +741,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 Surface& surface = res_cache.GetTextureSurface(texture);
                 Sampler& sampler = res_cache.GetSampler(texture.config);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-                update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
+                // 游典: a texture that can't be read as a shadow map (Captain Toad binds an RGBA4 one
+                // as such; the storage view's assert ended the process on an Adreno): the empty
+                // surface in its place.
+                Surface& shadow =
+                    surface.HasStorage() ? surface : res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+                update_queue.AddImageSampler(texture_set, texture_index, 0, shadow.StorageView(),
                                              sampler.Handle());
                 continue;
             }
@@ -759,7 +803,10 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
     } else if (shadow_reading) {
         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
         const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
-        Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
+        Surface& shadow_texture_surface = res_cache.GetTextureSurface(shadow_texture);
+        Surface& shadow_surface = shadow_texture_surface.HasStorage()
+                                      ? shadow_texture_surface
+                                      : res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
         update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
     } else {
         if (instance.IsNullDescriptorSupported()) {
@@ -789,7 +836,9 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-        update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
+        Surface& shadow =
+            surface.HasStorage() ? surface : res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+        update_queue.AddImageSampler(texture_set, 0, binding, shadow.StorageView(),
                                      sampler.Handle());
     }
 }
@@ -819,6 +868,7 @@ void RasterizerVulkan::FlushAll() {
 }
 
 void RasterizerVulkan::FlushRegion(PAddr addr, u32 size) {
+    YD_COUNT(flush_regions);
     res_cache.FlushRegion(addr, size);
 }
 

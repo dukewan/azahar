@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
 
 #include <limits>
@@ -328,6 +329,7 @@ void TextureRuntime::Finish() {
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    YD_COUNT(reinterprets);
     const PixelFormat src_format = source.pixel_format;
     const PixelFormat dst_format = dest.pixel_format;
     ASSERT_MSG(src_format != dst_format, "Reinterpretation with the same format is invalid");
@@ -349,6 +351,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    YD_COUNT(clears);
     renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -419,6 +422,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                 const VideoCore::TextureClear& clear) {
+    YD_COUNT(clear_passes);
     const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                           surface.type != VideoCore::SurfaceType::DepthStencil;
 
@@ -507,6 +511,7 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
+    YD_COUNT(copies);
     renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -609,6 +614,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    YD_COUNT(blits);
     const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
     const auto& depth_traits = instance.GetTraits(source.pixel_format);
     if (is_depth_stencil && !depth_traits.blit_support) {
@@ -908,6 +914,14 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
+    YD_COUNT(uploads);
+    if (YD_FLAG("stats") && YdStats::upload_logs.load() < 6) {
+        YD_COUNT(upload_logs);
+        LOG_WARNING(Render_Vulkan, "upload: format {} {}x{} scale {} rect {}x{} addr {:08X} type {}",
+                    static_cast<u32>(pixel_format), width, height, res_scale,
+                    upload.texture_rect.GetWidth(), upload.texture_rect.GetHeight(), addr,
+                    static_cast<u32>(texture_type));
+    }
     runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -1070,6 +1084,17 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
+    YD_COUNT(downloads);
+    if (YD_FLAG("stats") && YdStats::download_logs.load() < 6) {
+        YD_COUNT(download_logs);
+        LOG_WARNING(Render_Vulkan, "download: format {} {}x{} scale {} rect {}x{} addr {:08X}",
+                    static_cast<u32>(pixel_format), width, height, res_scale,
+                    download.texture_rect.GetWidth(), download.texture_rect.GetHeight(), addr);
+    }
+    if (YD_FLAG("skip_download")) {
+        runtime.download_buffer.Commit(staging.size);
+        return;
+    }
     SCOPE_EXIT({
         scheduler.Finish();
         runtime.download_buffer.Commit(staging.size);
@@ -1435,6 +1460,7 @@ vk::Framebuffer Surface::Framebuffer(Type type) noexcept {
 }
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
+    YD_COUNT(scale_blits);
     const bool is_depth_stencil = pixel_format == PixelFormat::D24S8;
     if (is_depth_stencil && !traits.blit_support) {
         LOG_WARNING(Render_Vulkan, "Depth scale unsupported by hardware");

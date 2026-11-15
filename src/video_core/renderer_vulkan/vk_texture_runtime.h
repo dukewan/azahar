@@ -246,6 +246,12 @@ public:
         return ImageView(ViewType::Stencil);
     }
 
+    /// 游典: whether a storage view can be made of it (not of an RGBA4 texture where the GPU has that
+    /// format itself, as an Adreno does).
+    [[nodiscard]] bool HasStorage() const noexcept {
+        return traits.storage_support;
+    }
+
     /// Returns the R32 image view used for atomic load/store.
     vk::ImageView StorageView() noexcept {
         is_storage = true;
@@ -363,6 +369,14 @@ public:
 
     u32 Scale() const noexcept {
         return res_scale;
+    }
+
+    u32 Width() const noexcept {
+        return width;
+    }
+
+    u32 Height() const noexcept {
+        return height;
     }
 
     u8 Samples() const noexcept {

@@ -45,6 +45,11 @@ public:
     explicit RenderManager(const Instance& instance, Scheduler& scheduler);
     ~RenderManager();
 
+    /// 游典: the framebuffer of the render pass that is open, null when none is.
+    [[nodiscard]] vk::Framebuffer OpenFramebuffer() const noexcept {
+        return pass.render_pass ? pass.framebuffer : vk::Framebuffer{};
+    }
+
     /// Begins a new renderpass with the provided framebuffer as render target.
     void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect);
 
@@ -79,6 +84,14 @@ private:
     bool shadow_rendering{};
     RenderPass pass{};
     u32 num_draws{};
+    /// 游典: the area each framebuffer has been drawn in so far (BeginRendering).
+    struct DrawnArea {
+        vk::Framebuffer framebuffer;
+        u32 width, height;
+        vk::Rect2D area;
+    };
+    std::array<DrawnArea, 16> drawn_areas{};
+    u32 drawn_next{};
 };
 
 } // namespace Vulkan

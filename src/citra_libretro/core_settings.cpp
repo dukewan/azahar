@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include <boost/hana/string.hpp>
 
 #include "citra_libretro/core_settings.h"

@@ -414,6 +414,9 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     }
 
     GraphicsPipeline* const pipeline = curr_disk_cache->GetPipeline(info);
+    if (pipeline->Failed()) {
+        return false;
+    }
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built)) {
         return false;
     }
@@ -581,6 +584,9 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     auto res = curr_disk_cache->UseProgrammableVertexShader(regs, setup, layout);
 
     if (res.has_value()) {
+        if (IsBadVertexShader((*res).first)) {
+            return false;
+        }
         current_shaders[ProgramType::VS] = (*res).second;
         shader_hashes[ProgramType::VS] = (*res).first;
         return true;

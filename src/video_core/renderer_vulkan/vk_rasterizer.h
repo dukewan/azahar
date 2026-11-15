@@ -97,6 +97,11 @@ private:
     /// Internal implementation for AccelerateDrawBatch
     bool AccelerateDrawBatchInternal(bool is_indexed);
 
+    /// 游典: what the draw before was given (Draw keeps a pass's attachments while it's open).
+    std::array<u32, 6> last_targets{};
+    bool last_color{}, last_depth{}, last_shadow{};
+    vk::Framebuffer last_framebuffer{};
+
     /// Setup index array for AccelerateDrawBatch
     void SetupIndexArray();
 

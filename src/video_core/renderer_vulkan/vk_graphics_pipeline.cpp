@@ -2,6 +2,10 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <chrono>
+#include <mutex>
+#include <unordered_set>
+#include "common/yd_stats.h"
 #include <boost/container/static_vector.hpp>
 
 #include "common/alignment.h"
@@ -81,6 +85,20 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance_, RenderManager& ren
 
 GraphicsPipeline::~GraphicsPipeline() = default;
 
+namespace {
+std::mutex bad_vs_mutex;
+std::unordered_set<u64> bad_vs;
+std::atomic<u32> bad_vs_count{0};
+} // namespace
+
+bool IsBadVertexShader(u64 id) {
+    if (bad_vs_count.load(std::memory_order::relaxed) == 0) {
+        return false;
+    }
+    std::scoped_lock lock{bad_vs_mutex};
+    return bad_vs.contains(id);
+}
+
 bool GraphicsPipeline::TryBuild(bool wait_built) {
     // The pipeline is currently being compiled. We can either wait for it
     // or skip the draw.
@@ -107,6 +125,7 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 }
 
 bool GraphicsPipeline::Build(bool fail_on_compile_required) {
+    YD_COUNT(pipelines);
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
 
     const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
@@ -305,13 +324,42 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         pipeline_info.flags |= vk::PipelineCreateFlagBits::eFailOnPipelineCompileRequiredEXT;
     }
 
-    auto result = instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
-    if (result.result == vk::Result::eSuccess) {
-        pipeline = std::move(result.value);
-    } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
+    // 游典: a pipeline the driver refuses no longer ends the process (Luigi's Mansion 2 on an Adreno:
+    // "Shader compilation failed for shaderType: 0"). Its vertex shader is remembered, and the draws
+    // that would use it go through the software vertex shader from then on.
+    const auto began = std::chrono::steady_clock::now();
+    vk::Result code = vk::Result::eErrorUnknown;
+    try {
+        auto result =
+            instance.GetDevice().createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+        code = result.result;
+        if (code == vk::Result::eSuccess) {
+            pipeline = std::move(result.value);
+        }
+    } catch (const vk::SystemError& err) {
+        code = static_cast<vk::Result>(err.code().value());
+    }
+    const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - began)
+                          .count();
+    if (code == vk::Result::eErrorPipelineCompileRequiredEXT) {
         return false;
-    } else {
-        UNREACHABLE_MSG("Graphics pipeline creation failed!");
+    }
+    const u64 vs_id = info.state.shader_ids[0];
+    if (code != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "pipeline refused by the driver ({}) after {} ms, vertex shader {:016X}",
+                  vk::to_string(code), took, vs_id);
+        if (vs_id != 0) {
+            std::scoped_lock lock{bad_vs_mutex};
+            bad_vs.insert(vs_id);
+            bad_vs_count.fetch_add(1);
+        }
+        failed = true;
+        MarkDone();
+        return false;
+    }
+    if (took >= 300) {
+        LOG_WARNING(Render_Vulkan, "pipeline took {} ms to build, vertex shader {:016X}", took, vs_id);
     }
 
     MarkDone();

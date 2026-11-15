@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <chrono>
+#include "common/yd_stats.h"
 #include <mutex>
 #include <utility>
 #include "common/microprofile.h"
@@ -60,15 +62,21 @@ Scheduler::Scheduler(const Instance& instance)
 Scheduler::~Scheduler() = default;
 
 void Scheduler::Flush(vk::Semaphore signal, vk::Semaphore wait) {
+    YD_COUNT(flushes);
     // When flushing, we only send data to the worker thread; no waiting is necessary.
     SubmitExecution(signal, wait);
 }
 
 void Scheduler::Finish(vk::Semaphore signal, vk::Semaphore wait) {
+    YD_COUNT(finishes);
     // When finishing, we need to wait for the submission to have executed on the device.
+    const auto began = std::chrono::steady_clock::now();
     const u64 presubmit_tick = CurrentTick();
     SubmitExecution(signal, wait);
     Wait(presubmit_tick);
+    YD_ADD(finish_us, static_cast<unsigned>(std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - began)
+                          .count()));
 }
 
 void Scheduler::WaitWorker() {

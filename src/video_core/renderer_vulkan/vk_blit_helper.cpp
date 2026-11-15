@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include "common/hash.h"
 #include "common/settings.h"
 #include "common/vector_math.h"
@@ -387,6 +388,7 @@ void BindBlitState(vk::CommandBuffer cmdbuf, vk::PipelineLayout layout,
 
 bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    YD_COUNT(ds_blits);
     if (!instance.IsShaderStencilExportSupported()) {
         LOG_ERROR(Render_Vulkan, "Unable to emulate depth stencil images");
         return false;
@@ -423,6 +425,7 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
 
 bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
                                       const VideoCore::TextureCopy& copy) {
+    YD_COUNT(ds_converts);
 
     const bool multisample = (source.sample_count > 1) && (dest.sample_count > 1);
     const Type src_type = multisample ? Type::MultiSampled : Type::Current;
@@ -552,6 +555,7 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
 
 bool BlitHelper::DepthToBuffer(Surface& source, vk::Buffer buffer,
                                const VideoCore::BufferTextureCopy& copy) {
+    YD_COUNT(depth_to_buffer);
     const auto descriptor_set = compute_buffer_provider.Commit();
     update_queue.AddImageSampler(descriptor_set, 0, 0, source.DepthView(), nearest_sampler,
                                  vk::ImageLayout::eDepthStencilReadOnlyOptimal);
@@ -626,6 +630,7 @@ bool BlitHelper::DepthToBuffer(Surface& source, vk::Buffer buffer,
 }
 
 void BlitHelper::ResolveTexture(Surface& surface) {
+    YD_COUNT(resolves);
 
     scheduler.Record([width = surface.GetScaledWidth(), height = surface.GetScaledHeight(),
                       aspect = surface.Aspect(), access_flags = surface.AccessFlags(),

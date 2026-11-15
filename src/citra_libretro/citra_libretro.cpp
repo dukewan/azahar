@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include <chrono>
 #include <list>
 #include <numeric>
@@ -300,6 +301,12 @@ void retro_run() {
     // A game that never gets to a frame (running bytes that aren't code, round and round) is given
     // up on: back to the frontend after 4 s without one, and said to have stopped after five such in
     // a row — it had kept the frontend inside retro_run for good, a black screen that took no button.
+    if (YdStats::device_lost.load() && !emu_instance->game_crashed) {
+        emu_instance->game_crashed = true;
+        LibRetro::DisplayMessage("Fatal Error: the graphics driver stopped (device lost)");
+        LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+        return;
+    }
     const auto run_started = std::chrono::steady_clock::now();
     static int runs_without_frame = 0;
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
@@ -452,6 +459,26 @@ static bool do_load_game() {
     Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id);
     Core::System::GetInstance().GPU().ApplyPerProgramSettings(program_id);
 
+    // 游典: games a 3DS runs at 30 a second only because its GPU needs two refreshes for a frame —
+    // they neither wait for the screen nor ask for it twice in a refresh, so here they drew 60 a
+    // second at twice the work (Luigi's Mansion 2 on an Adreno 740 at 4x: 8 a second for it). Their
+    // render thread is held back after each command list as Azahar's own setting does it
+    // (delay_game_render_thread_us), by what brings them to the console's rate.
+    {
+        static const std::pair<u64, u16> render_delays[] = {
+            {0x0004000000055D00, 6000}, // Luigi's Mansion 2 (JPN)
+            {0x0004000000055E00, 6000}, // Luigi's Mansion: Dark Moon (USA)
+            {0x0004000000055F00, 6000}, // Luigi's Mansion 2 (EUR)
+            {0x00040000000D0000, 6000}, // 路易吉洋馆 2 (the Chinese one)
+        };
+        u16 delay = 0;
+        for (const auto& [id, us] : render_delays) {
+            if (id == program_id) delay = us;
+        }
+        Settings::values.delay_game_render_thread_us = delay;
+        LOG_WARNING(Frontend, "program {:016X}, render thread delay {} us", program_id, delay);
+    }
+
     if (Settings::values.use_disk_shader_cache) {
         Core::System::GetInstance().GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(
             false, nullptr);
@@ -540,6 +567,7 @@ void retro_reset() {
     emu_instance->game_loaded = do_load_game();
     emu_instance->first_run_loop = true;
     emu_instance->game_crashed = false;
+    YdStats::device_lost = false;
 }
 
 /**

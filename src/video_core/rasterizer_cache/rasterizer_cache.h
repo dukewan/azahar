@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "common/yd_stats.h"
 #include <type_traits>
 #include <boost/container/small_vector.hpp>
 #include <boost/range/iterator_range.hpp>
@@ -1059,6 +1060,21 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
             continue;
         }
 
+        if (YD_FLAG("stats") && YdStats::validate_logs.load() < 4) {
+            YD_COUNT(validate_logs);
+            std::string owners;
+            for (const auto& [region, owner_id] : RangeFromInterval(dirty_regions, params.GetInterval())) {
+                if (!owner_id) { owners += " none"; continue; }
+                const Surface& o = slot_surfaces[owner_id];
+                owners += fmt::format(" [type {} fmt {} {}x{} stride {} flags {:x} addr {:08X} len {:x}]",
+                                      static_cast<u32>(o.type), static_cast<u32>(o.pixel_format), o.width,
+                                      o.height, o.stride, static_cast<u32>(o.flags), o.addr,
+                                      boost::icl::length(region & params.GetInterval()));
+            }
+            LOG_WARNING(Render, "validate by flush: type {} fmt {} {}x{} stride {} flags {:x} addr {:08X} size {:x}; owners:{}",
+                        static_cast<u32>(surface.type), static_cast<u32>(surface.pixel_format), surface.width,
+                        surface.height, surface.stride, static_cast<u32>(surface.flags), params.addr, params.size, owners);
+        }
         FlushRegion(params.addr, params.size);
         if (!use_custom_textures || !UploadCustomSurface(surface_id, interval)) {
             UploadSurface(slot_surfaces[surface_id], interval);

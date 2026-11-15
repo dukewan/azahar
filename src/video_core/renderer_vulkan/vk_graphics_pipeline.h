@@ -314,6 +314,10 @@ struct Shader : public Common::AsyncHandle {
     std::string program;
 };
 
+/// 游典: vertex shaders (by id) the driver failed to build a pipeline with. Draws that would use one
+/// are left to the software vertex shader instead (PipelineCache::UseProgrammableVertexShader).
+bool IsBadVertexShader(u64 id);
+
 class GraphicsPipeline : public Common::AsyncHandle {
 public:
     explicit GraphicsPipeline(const Instance& instance, RenderManager& renderpass_cache,
@@ -325,6 +329,11 @@ public:
     bool TryBuild(bool wait_built);
 
     bool Build(bool fail_on_compile_required = false);
+
+    /// 游典: the driver refused it (an Adreno fails some games' generated vertex shaders): never bound.
+    [[nodiscard]] bool Failed() const noexcept {
+        return failed.load(std::memory_order::relaxed);
+    }
 
     [[nodiscard]] vk::Pipeline Handle() const noexcept {
         return *pipeline;
@@ -342,6 +351,7 @@ private:
     PipelineInfo info;
     std::array<Shader*, 3> stages;
     bool is_pending{};
+    std::atomic_bool failed{false};
 };
 
 } // namespace Vulkan

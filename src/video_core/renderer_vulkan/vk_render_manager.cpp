@@ -1,3 +1,4 @@
+#include "common/yd_stats.h"
 // Copyright 2024-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
@@ -25,7 +26,7 @@ RenderManager::~RenderManager() = default;
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer,
                                    Common::Rectangle<u32> draw_rect) {
-    const vk::Rect2D render_area = {
+    vk::Rect2D render_area = {
         .offset{
             .x = static_cast<s32>(draw_rect.left),
             .y = static_cast<s32>(draw_rect.bottom),
@@ -35,6 +36,44 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
             .height = draw_rect.GetHeight(),
         },
     };
+    // 游典: a game that moves its viewport between draws (Monster Hunter 3G: 290 areas a frame for
+    // 450 draws) began a render pass at every move — on a phone's tiled GPU each pass loads and
+    // stores its tiles, and the frame took twice as long as it should. The pass now covers all a
+    // framebuffer has been drawn in so far (the draw's own scissor still bounds each draw), so
+    // draws to one framebuffer stay in one pass wherever they land.
+    if (!YD_FLAG("split_passes")) {
+        const vk::Framebuffer handle = framebuffer->Handle();
+        const u32 fb_width = framebuffer->Width(), fb_height = framebuffer->Height();
+        DrawnArea* known = nullptr;
+        for (auto& entry : drawn_areas) {
+            if (entry.framebuffer == handle && entry.width == fb_width &&
+                entry.height == fb_height) {
+                known = &entry;
+                break;
+            }
+        }
+        if (!known) {
+            known = &drawn_areas[drawn_next++ % drawn_areas.size()];
+            *known = DrawnArea{handle, fb_width, fb_height, render_area};
+        } else {
+            const s32 left = std::min(known->area.offset.x, render_area.offset.x);
+            const s32 bottom = std::min(known->area.offset.y, render_area.offset.y);
+            const s32 right =
+                std::max(known->area.offset.x + static_cast<s32>(known->area.extent.width),
+                         render_area.offset.x + static_cast<s32>(render_area.extent.width));
+            const s32 top =
+                std::max(known->area.offset.y + static_cast<s32>(known->area.extent.height),
+                         render_area.offset.y + static_cast<s32>(render_area.extent.height));
+            known->area = vk::Rect2D{{left, bottom},
+                                     {static_cast<u32>(right - left), static_cast<u32>(top - bottom)}};
+        }
+        // (never beyond the framebuffer)
+        if (known->area.offset.x >= 0 && known->area.offset.y >= 0 &&
+            known->area.offset.x + known->area.extent.width <= fb_width &&
+            known->area.offset.y + known->area.extent.height <= fb_height) {
+            render_area = known->area;
+        }
+    }
     const RenderPass new_pass = {
         .framebuffer = framebuffer->Handle(),
         .render_pass = framebuffer->RenderPass(),
@@ -54,7 +93,20 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
         return;
     }
 
+    if (!pass.render_pass) {
+        YD_COUNT(begin_after_end);
+    } else if (pass.framebuffer != new_pass.framebuffer) {
+        YD_COUNT(begin_fb);
+    } else if (pass.render_pass != new_pass.render_pass) {
+        YD_COUNT(begin_rp);
+    } else if (pass.render_area != new_pass.render_area) {
+        YD_COUNT(begin_area);
+    } else {
+        YD_COUNT(begin_other);
+    }
     EndRendering();
+    YD_COUNT(passes);
+    if (shadow_rendering) YD_COUNT(shadow_draws);
     scheduler.Record([info = new_pass](vk::CommandBuffer cmdbuf) {
         const vk::RenderPassBeginInfo renderpass_begin_info = {
             .renderPass = info.render_pass,
