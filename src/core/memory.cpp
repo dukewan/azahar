@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstring>
 #include <boost/serialization/array.hpp>
@@ -576,7 +577,12 @@ void MemorySystem::UnmappedAccess(const VAddr vaddr, const T value, bool read) {
         GDBStub::Break(SIGSEGV);
     }
 #endif
-    LOG_ERROR(HW_Memory, "{}", message);
+    // The first of them only: a game gone wrong reads nowhere for ever, each one a line (a log
+    // written faster than a handheld can read it back).
+    static std::atomic<u64> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 256) {
+        LOG_ERROR(HW_Memory, "{}", message);
+    }
     if (Settings::values.enable_exception_handler) {
         Core::LogException(impl->system, read ? Core::ExceptionType::UnmappedRead
                                               : Core::ExceptionType::UnmappedWrite);

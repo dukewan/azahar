@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <chrono>
 #include <list>
 #include <numeric>
 #include <vector>
@@ -296,7 +297,20 @@ void retro_run() {
         Core::System::GetInstance().RegisterCoreLoopThreadId();
     }
 
+    // A game that never gets to a frame (running bytes that aren't code, round and round) is given
+    // up on: back to the frontend after 4 s without one, and said to have stopped after five such in
+    // a row — it had kept the frontend inside retro_run for good, a black screen that took no button.
+    const auto run_started = std::chrono::steady_clock::now();
+    static int runs_without_frame = 0;
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
+        if (std::chrono::steady_clock::now() - run_started > std::chrono::seconds(4)) {
+            if (++runs_without_frame >= 5) {
+                emu_instance->game_crashed = true;
+                LibRetro::DisplayMessage("Fatal Error: the game stopped responding");
+            }
+            LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+            return;
+        }
         auto result = Core::System::GetInstance().RunLoop();
 
         if (result != Core::System::ResultStatus::Success) {
@@ -333,6 +347,7 @@ void retro_run() {
             }
         }
     }
+    runs_without_frame = 0;
 }
 
 static void setup_memory_maps() {
