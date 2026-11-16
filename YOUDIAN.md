@@ -65,3 +65,7 @@ enabled): with it Luigi's Mansion 2's vertex shaders took 1.5–6 s each to buil
   17.5 ms on the clock for 60 in a row), and tried at the full rate again after 20 s, 40 s, … 160 s:
   what a 3DS's GPU does to it. Ace Attorney 5's 3D scenes at 4x on an Adreno 740: 45 a second of
   emulation at 60 game frames, full speed at 30.
+
+Sources: this branch at github.com/dukewan/azahar (branch `youdian`); its dynarmic change at
+github.com/dukewan/dynarmic (branch `youdian`), which `.gitmodules` points at — clone with
+`git clone --recursive -b youdian https://github.com/dukewan/azahar.git`.
