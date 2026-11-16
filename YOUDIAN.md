@@ -69,3 +69,14 @@ enabled): with it Luigi's Mansion 2's vertex shaders took 1.5–6 s each to buil
 Sources: this branch at github.com/dukewan/azahar (branch `youdian`); its dynarmic change at
 github.com/dukewan/dynarmic (branch `youdian`), which `.gitmodules` points at — clone with
 `git clone --recursive -b youdian https://github.com/dukewan/azahar.git`.
+
+## The system font holds Chinese (2026-11-15)
+
+Azahar's stand-in for the console's shared font (externals/open_source_archives, from
+B3n30/citra_system_archives) lists only the Japanese font's characters, so 汉化 games drawn with the
+system font showed boxes for simplified characters (交叉领域 「黄?寺家」 for 黄龙寺家). Regenerated with every
+GB2312 character and Big5 level 1 added (11,587 glyphs, drawn from GNU Unifont as before), and the widths
+of 293 glyphs drawn wider than their recorded width (the full-width comma, brackets…) corrected. The font
+is 4.8 MB, so APT's shared font memory is 5 MB (the console's is 3272 KB). The CHN/KOR/TWN requests
+(Luigi's Mansion 2 汉化) get it too. To regenerate: citra_system_archives' shared_font/run.sh with
+code_manifest.json extended (GB2312 rows A1–A9 and B0–F7, Big5 A440–C67E, appended from glyph 7505).
