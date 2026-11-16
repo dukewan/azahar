@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <chrono>
 #include "common/yd_stats.h"
 #include <span>
 #include <vector>
@@ -610,6 +611,14 @@ static u32 yd_swaps = 0;      // times the game asked for the top screen within 
 static u32 yd_dynamic = 0;    // refreshes it asked twice in (3: a game that doesn't wait)
 static bool yd_seen_dirty = false;
 static u8 yd_seen_index = 0;
+// Such a game at half the screen's rate while the host can't keep up with it at the full rate — what
+// a 3DS's own GPU does to it (Ace Attorney 5's 3D scenes at 4x: 45 a second of emulation at 60 game
+// frames, full speed at 30): yd_hold refreshes a frame, 1 or 2.
+static u32 yd_hold = 1;
+static double yd_refresh_ms = 16.7;  // how long a refresh has taken of late, on the clock
+static u32 yd_slow_refreshes = 0;
+static std::chrono::steady_clock::time_point yd_last_refresh{}, yd_retry_at{}, yd_fell_back_at{};
+static std::chrono::seconds yd_backoff{20};
 static bool yd_throttle = false;
 static u64 yd_delay_ns = 0;
 
@@ -802,6 +811,36 @@ void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
         // GPU right is used.
         const u32 screen_id = (interrupt_id == InterruptId::PDC0) ? 0 : 1;
         if (interrupt_id == InterruptId::PDC0) {
+            const auto now = std::chrono::steady_clock::now();
+            if (yd_last_refresh.time_since_epoch().count() != 0) {
+                const double ms = std::chrono::duration<double, std::milli>(now - yd_last_refresh).count();
+                // (a pause, a menu: not a slow frame)
+                if (ms < 200) {
+                    yd_refresh_ms += (ms - yd_refresh_ms) / 30;
+                }
+            }
+            yd_last_refresh = now;
+            if (yd_dynamic >= 3 && !YD_FLAG("no_frame_cap")) {
+                if (yd_hold == 1) {
+                    yd_slow_refreshes = yd_refresh_ms > 17.5 ? yd_slow_refreshes + 1 : 0;
+                    if (yd_slow_refreshes >= 60) {
+                        // Back to half within a few seconds of trying the full rate again: later next time.
+                        yd_backoff = now - yd_fell_back_at < std::chrono::seconds(10) + yd_backoff
+                                         ? std::min(yd_backoff * 2, std::chrono::seconds(160))
+                                         : std::chrono::seconds(20);
+                        yd_hold = 2;
+                        yd_slow_refreshes = 0;
+                        yd_fell_back_at = now;
+                        yd_retry_at = now + yd_backoff;
+                        LOG_WARNING(Service_GSP, "frame cap: a frame every 2 refreshes ({:.1f} ms a refresh), again at the full rate in {} s",
+                                    yd_refresh_ms, yd_backoff.count());
+                    }
+                } else if (now >= yd_retry_at) {
+                    yd_hold = 1;
+                    yd_refresh_ms = 16.7;
+                    yd_slow_refreshes = 0;
+                }
+            }
             yd_vblank_tick = system.CoreTiming().GetTicks();
             yd_lists = 0;
             yd_swaps = 0;
@@ -929,7 +968,8 @@ void GSP_GPU::TriggerCmdReqQueue(Kernel::HLERequestContext& ctx) {
         yd_throttle = false;
         YD_COUNT(frame_caps);
         const u64 elapsed = (system.CoreTiming().GetTicks() - yd_vblank_tick) % VideoCore::FRAME_TICKS;
-        yd_delay_ns = static_cast<u64>(static_cast<double>(VideoCore::FRAME_TICKS - elapsed) /
+        yd_delay_ns = static_cast<u64>(static_cast<double>(VideoCore::FRAME_TICKS - elapsed +
+                                                           (yd_hold - 1) * VideoCore::FRAME_TICKS) /
                                        BASE_CLOCK_RATE_ARM11 * 1e9) +
                       50'000;
         ctx.RunAsync([](Kernel::HLERequestContext& ctx) { return static_cast<s64>(yd_delay_ns); },
@@ -1453,6 +1493,13 @@ void GSP_GPU::serialize(Archive& ar, const unsigned int) {
 SERIALIZE_IMPL(GSP_GPU)
 
 GSP_GPU::GSP_GPU(Core::System& system) : ServiceFramework("gsp::Gpu", 4), system(system) {
+    // 游典: another game, nothing known of it yet (TriggerCmdReqQueue).
+    yd_lists = yd_swaps = yd_dynamic = yd_slow_refreshes = 0;
+    yd_hold = 1;
+    yd_throttle = yd_seen_dirty = false;
+    yd_refresh_ms = 16.7;
+    yd_last_refresh = {};
+    yd_backoff = std::chrono::seconds(20);
     static const FunctionInfo functions[] = {
         // clang-format off
         {0x0001, &GSP_GPU::WriteHWRegs, "WriteHWRegs"},

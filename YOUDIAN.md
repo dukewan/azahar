@@ -60,3 +60,8 @@ frontend) loads it as its 3DS core.
 
 游典 sets `citra_shaders_accurate_mul=disabled` (Azahar's Android default; the core's own default is
 enabled): with it Luigi's Mansion 2's vertex shaders took 1.5–6 s each to build on an Adreno 740.
+- `src/core/hle/service/gsp/gsp_gpu.cpp` — such a game (one that doesn't wait for the screen) is held
+  to a frame every two refreshes while the host can't keep up at one a refresh (a refresh taking over
+  17.5 ms on the clock for 60 in a row), and tried at the full rate again after 20 s, 40 s, … 160 s:
+  what a 3DS's GPU does to it. Ace Attorney 5's 3D scenes at 4x on an Adreno 740: 45 a second of
+  emulation at 60 game frames, full speed at 30.
