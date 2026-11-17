@@ -74,6 +74,7 @@ static constexpr const char* swap_screen = citra_setting(BaseKeys::swap_screen);
 static constexpr const char* swap_screen_mode = citra_setting(BaseKeys::swap_screen_mode);
 static constexpr const char* large_screen_proportion =
     citra_setting(BaseKeys::large_screen_proportion);
+static constexpr const char* small_screen_position = citra_setting(BaseKeys::small_screen_position);
 static constexpr const char* render_3d = citra_setting(BaseKeys::render_3d);
 static constexpr const char* factor_3d = citra_setting(BaseKeys::factor_3d);
 } // namespace layout
@@ -516,6 +517,26 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { nullptr, nullptr }
         },
         "Toggle"
+    },
+    {
+        config::layout::small_screen_position,
+        "Small Screen Position",
+        "Small Screen Position",
+        "Where the small screen goes in the Large Screen layout.",
+        nullptr,
+        config::category::layout,
+        {
+            { "bottom_right", "Bottom Right" },
+            { "middle_right", "Middle Right" },
+            { "top_right", "Top Right" },
+            { "bottom_left", "Bottom Left" },
+            { "middle_left", "Middle Left" },
+            { "top_left", "Top Left" },
+            { "above_large", "Above Large" },
+            { "below_large", "Below Large" },
+            { nullptr, nullptr }
+        },
+        "bottom_right"
     },
     {
         config::layout::large_screen_proportion,
@@ -1070,6 +1091,19 @@ static void ParseLayoutOptions(void) {
 
     LibRetro::settings.swap_screen_mode =
         LibRetro::FetchVariable(config::layout::swap_screen_mode, "Toggle");
+
+    // 游典: where the small screen goes (Azahar's own setting, not offered to libretro before).
+    const auto small = LibRetro::FetchVariable(config::layout::small_screen_position, "bottom_right");
+    using P = Settings::SmallScreenPosition;
+    Settings::values.small_screen_position =
+        small == "middle_right"  ? P::MiddleRight
+        : small == "top_right"   ? P::TopRight
+        : small == "bottom_left" ? P::BottomLeft
+        : small == "middle_left" ? P::MiddleLeft
+        : small == "top_left"    ? P::TopLeft
+        : small == "above_large" ? P::AboveLarge
+        : small == "below_large" ? P::BelowLarge
+                                 : P::BottomRight;
 
     auto large_screen_proportion =
         LibRetro::FetchVariable(config::layout::large_screen_proportion, "4.00");

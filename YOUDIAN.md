@@ -80,3 +80,6 @@ of 293 glyphs drawn wider than their recorded width (the full-width comma, brack
 is 4.8 MB, so APT's shared font memory is 5 MB (the console's is 3272 KB). The CHN/KOR/TWN requests
 (Luigi's Mansion 2 汉化) get it too. To regenerate: citra_system_archives' shared_font/run.sh with
 code_manifest.json extended (GB2312 rows A1–A9 and B0–F7, Big5 A440–C67E, appended from glyph 7505).
+- `src/citra_libretro/core_settings.cpp` — `citra_small_screen_position`: where the small screen goes in the
+  Large Screen layout (Azahar's own setting, not offered to libretro before) — 游典's 双屏排列 › 小屏位置
+  (QQ群: the small screen too low; 「左右布局，主屏大副屏小」).
