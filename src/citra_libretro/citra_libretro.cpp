@@ -51,6 +51,9 @@
 #include "core/hle/kernel/memory.h"
 #include "core/hle/kernel/process.h"
 #include "core/loader/loader.h"
+#include "core/hle/service/am/am.h"
+#include "core/hle/service/fs/archive.h"
+#include <cctype>
 #include "core/memory.h"
 
 #ifdef HAVE_LIBRETRO_VFS
@@ -573,6 +576,94 @@ void retro_reset() {
 /**
  * libretro callback; Called when a game is to be loaded.
  */
+
+// —— 游典: installing .cia files ————————————————————————————————————————————————————————————————
+static bool YdIsCia(const std::string& path) {
+    std::string lower = path;
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower.ends_with(".cia") || lower.ends_with(".zcia");
+}
+
+static bool YdInstalled(u64 tid) {
+    return FileUtil::Exists(Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, tid));
+}
+
+/// Installs [path] unless that title is installed already: false when it couldn't be (said).
+static bool YdInstallOne(const std::string& path, u64 tid, bool required) {
+    if (YdInstalled(tid)) {
+        return true;
+    }
+    bool compressed = false, bundle = false;
+    auto check = Service::AM::CheckCIAToInstall(path, compressed, bundle);
+    if (check == Service::AM::InstallStatus::ErrorEncrypted) {
+        LOG_ERROR(Frontend, "youdian: {} is an encrypted CIA", path);
+        if (required) LibRetro::DisplayMessage("This CIA is encrypted: decrypt it before use with Azahar.");
+        return false;
+    }
+    LOG_INFO(Frontend, "youdian: installing {} ({:016X})", path, tid);
+    auto result = Service::AM::InstallCIA(path);
+    if (result != Service::AM::InstallStatus::Success) {
+        LOG_ERROR(Frontend, "youdian: installing {} failed ({})", path, static_cast<u32>(result));
+        if (required) {
+            LibRetro::DisplayMessage(result == Service::AM::InstallStatus::ErrorEncrypted
+                                         ? "This CIA is encrypted: decrypt it before use with Azahar."
+                                         : "Failed to install the CIA.");
+        }
+        return false;
+    }
+    LOG_INFO(Frontend, "youdian: installed {:016X}", tid);
+    return true;
+}
+
+static bool YoudianInstallCias(std::string& file_path) {
+    const std::string original = file_path;
+    u64 tid = 0;
+    if (YdIsCia(file_path)) {
+        auto infos = Service::AM::GetCIAInfos(file_path);
+        if (infos.Failed()) {
+            LibRetro::DisplayMessage("Failed to read the CIA.");
+            return false;
+        }
+        tid = infos.Unwrap().first.tid;
+        if (!YdInstallOne(file_path, tid, true)) {
+            return false;
+        }
+        file_path = Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, tid);
+        LOG_INFO(Frontend, "youdian: booting the installed {:016X}: {}", tid, file_path);
+    } else if (auto loader = Loader::GetLoader(file_path)) {
+        if (loader->ReadProgramId(tid) != Loader::ResultStatus::Success) {
+            return true;
+        }
+    }
+    if (tid == 0) {
+        return true;
+    }
+    // Its update (0004000E) and DLC (0004008C) .cia files in the same folder, installed once.
+    const u32 low = static_cast<u32>(tid & 0xFFFFFFFF);
+    const auto slash = original.find_last_of('/');
+    if (slash == std::string::npos) {
+        return true;
+    }
+    const std::string dir = original.substr(0, slash);
+    FileUtil::FSTEntry entries;
+    FileUtil::ScanDirectoryTree(dir, entries, 0);
+    for (const auto& e : entries.children) {
+        if (e.isDirectory || !YdIsCia(e.physicalName)) {
+            continue;
+        }
+        auto infos = Service::AM::GetCIAInfos(e.physicalName);
+        if (infos.Failed()) {
+            continue;
+        }
+        const u64 other = infos.Unwrap().first.tid;
+        const u32 high = static_cast<u32>(other >> 32);
+        if (static_cast<u32>(other & 0xFFFFFFFF) == low && (high == 0x0004000E || high == 0x0004008C)) {
+            YdInstallOne(e.physicalName, other, false);
+        }
+    }
+    return true;
+}
+
 bool retro_load_game(const struct retro_game_info* info) {
     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
 
@@ -590,6 +681,12 @@ bool retro_load_game(const struct retro_game_info* info) {
     // If using HW rendering, don't actually load the game here. azahar wants
     // the graphics context ready and available before calling System::Load.
     LibRetro::settings.file_path = info->path;
+
+    // 游典: a .cia (decrypted) installed onto the emulated SD card and the installed title booted; the
+    // game's update and DLC .cia files beside it installed too. Encrypted ones refused, never decrypted.
+    if (!YoudianInstallCias(LibRetro::settings.file_path)) {
+        return false;
+    }
 
     // Early validation: check that the ROM can be loaded before committing to
     // the HW renderer setup. Without this, failures (encrypted ROMs, bad files)
