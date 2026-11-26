@@ -146,6 +146,19 @@ void PipelineCache::BuildLayout() {
     pipeline_layout = instance.GetDevice().createPipelineLayoutUnique(layout_info);
 }
 
+
+namespace {
+/// 游典: the driver's pipeline cache UUID, short, in the file's name — a cache made under another driver
+/// (the handheld's own vs Turnip, or a driver update) kept beside this one's instead of deleted, and
+/// neither thrown away again at the next switch (QQ群 蛤蜊, RP Duo: 「Incorrect UUID」 every start).
+template <typename U>
+std::string YdUuidTag(const U& uuid) {
+    std::string out;
+    for (std::size_t i = 0; i < 4; i++) out += fmt::format("{:02X}", static_cast<unsigned>(uuid[i]));
+    return out;
+}
+} // namespace
+
 PipelineCache::~PipelineCache() {
     pipeline_workers.WaitForRequests();
     shader_workers.WaitForRequests();
@@ -272,8 +285,14 @@ void PipelineCache::LoadDriverPipelineDiskCache(
     const u32 vendor_id = instance.GetVendorID();
     const u32 device_id = instance.GetDeviceID();
     const u64 program_id = GetProgramID();
-    const auto cache_file_path =
+    const auto old_path =
         fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
+    auto cache_file_path = fmt::format("{}{:016X}-{:X}{:X}-{}.bin", cache_dir, program_id, vendor_id,
+                                       device_id, YdUuidTag(instance.GetPipelineCacheUUID()));
+    // One from before the driver was in the name: read if it's this driver's.
+    if (!FileUtil::Exists(cache_file_path) && FileUtil::Exists(old_path)) {
+        cache_file_path = old_path;
+    }
 
     std::vector<u8> cache_data;
     FileUtil::IOFile cache_file{cache_file_path, "rb"};
@@ -321,8 +340,8 @@ void PipelineCache::SaveDriverPipelineDiskCache() {
     const u64 program_id = GetProgramID();
     // Include both device info and program id in cache path to handle both GPU changes and
     // different games
-    const auto cache_file_path =
-        fmt::format("{}{:016X}-{:X}{:X}.bin", cache_dir, program_id, vendor_id, device_id);
+    const auto cache_file_path = fmt::format("{}{:016X}-{:X}{:X}-{}.bin", cache_dir, program_id, vendor_id,
+                                             device_id, YdUuidTag(instance.GetPipelineCacheUUID()));
 
     FileUtil::IOFile cache_file{cache_file_path, "wb"};
     if (!cache_file.IsOpen()) {
@@ -672,7 +691,8 @@ bool PipelineCache::IsCacheValid(std::span<const u8> data) const {
     }
 
     if (header.pipelineCacheUUID != instance.GetPipelineCacheUUID()) {
-        LOG_ERROR(Render_Vulkan, "Pipeline cache failed validation: Incorrect UUID");
+        LOG_ERROR(Render_Vulkan, "Pipeline cache failed validation: Incorrect UUID (file {}, driver {})",
+                  YdUuidTag(header.pipelineCacheUUID), YdUuidTag(instance.GetPipelineCacheUUID()));
         return false;
     }
 
