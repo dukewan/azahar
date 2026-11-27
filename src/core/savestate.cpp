@@ -301,10 +301,18 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
     }
     std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
     if (revision != Common::g_scm_rev) {
-        LOG_ERROR(Core,
-                  "Save state file created from a different revision (core: {}, savestate: {})",
-                  Common::g_scm_rev, revision);
-        return false;
+        // 游典: a state from another build of the same Azahar version (游典's own commits on top of it — the
+        // pipeline cache's name, .cia installs: nothing the state holds) loads as before. Refused, every
+        // 上次退出 and 即时存档 made before 2.23.0's core was lost (QQ群 11-27: 「3ds游戏退出时候的存档都读不了了」).
+        const std::string build_version =
+            header.zero_2 == 0 ? reinterpret_cast<const char*>(header.build_version.data()) : "";
+        if (build_version.empty() || build_version != Common::g_build_version) {
+            LOG_ERROR(Core,
+                      "Save state file created from a different revision (core: {}, savestate: {})",
+                      Common::g_scm_rev, revision);
+            return false;
+        }
+        LOG_WARNING(Core, "Save state from another build of {} ({}), loaded", build_version, revision);
     }
 
     std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
