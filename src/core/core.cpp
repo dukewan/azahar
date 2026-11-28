@@ -989,6 +989,18 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         // Shutdown, but persist a few things between loads...
         Shutdown(true);
 
+        // youdian: a state made on the other model (a New 3DS memory layout, modes 6 and 7, with the
+        // setting on Old 3DS, or the other way round) set the kernel's regions up for the wrong FCRAM
+        // and MemoryInit's assertion took the player down as it loaded (QQ群 LOGIC 1128-KH5RE, a Thor:
+        // 真·女神转生 IV FINAL and another game, every time 上次退出 was loaded). The model the state
+        // was made on, then.
+        const bool state_n3ds = static_cast<u32>(mem_mode) >= 6;
+        if (state_n3ds != Settings::values.is_new_3ds.GetValue()) {
+            LOG_WARNING(Core, "save state made on a {} 3DS: the system model switched to it",
+                        state_n3ds ? "New" : "Old");
+            Settings::values.is_new_3ds.SetValue(state_n3ds);
+        }
+
         [[maybe_unused]] const System::ResultStatus result =
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
     }
