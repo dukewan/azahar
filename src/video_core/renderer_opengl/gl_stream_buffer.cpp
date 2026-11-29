@@ -4,6 +4,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "video_core/renderer_opengl/gl_driver.h"
 #include "video_core/renderer_opengl/gl_stream_buffer.h"
@@ -82,11 +83,36 @@ std::tuple<u8*, GLintptr, bool> OGLStreamBuffer::Map(GLsizeiptr size, GLintptr a
         mapped_offset = buffer_pos;
     }
 
+    using_fallback = false;
+    if (!mapped_ptr) {
+        static int told = 0;
+        if (told++ < 5) {
+            LOG_WARNING(Render_OpenGL, "glMapBufferRange gave null (error 0x{:x}); uploading {} bytes instead",
+                        glGetError(), size);
+        }
+        if (fallback.size() < static_cast<std::size_t>(size)) {
+            fallback.resize(size);
+        }
+        using_fallback = true;
+        return std::make_tuple(fallback.data(), buffer_pos, invalidate);
+    }
+
     return std::make_tuple(mapped_ptr + buffer_pos - mapped_offset, buffer_pos, invalidate);
 }
 
 void OGLStreamBuffer::Unmap(GLsizeiptr size) {
     ASSERT(size <= mapped_size);
+
+    if (using_fallback) {
+        using_fallback = false;
+        // A persistent buffer has no glBufferSubData (no dynamic storage): its bytes are dropped,
+        // a draw missing rather than a crash. GLES (Android) streams, so they're uploaded.
+        if (!persistent && size > 0) {
+            glBufferSubData(gl_target, buffer_pos, size, fallback.data());
+        }
+        buffer_pos += size;
+        return;
+    }
 
     if (!coherent && size > 0) {
         glFlushMappedBufferRange(gl_target, buffer_pos - mapped_offset, size);

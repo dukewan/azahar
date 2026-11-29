@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include <tuple>
 #include "video_core/renderer_opengl/gl_resource_manager.h"
 
@@ -44,6 +46,11 @@ private:
     GLintptr mapped_offset = 0;
     GLsizeiptr mapped_size = 0;
     u8* mapped_ptr = nullptr;
+    // Where a Map goes when the driver's glMapBufferRange gives back null (seen on Android
+    // drivers): the bytes are uploaded with glBufferSubData at Unmap instead of the draw writing
+    // through a null pointer (游典: a member's Y700, 宝可梦 究极之日, SIGSEGV in SetupVertexArray).
+    std::vector<u8> fallback;
+    bool using_fallback = false;
 };
 
 } // namespace OpenGL
