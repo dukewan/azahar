@@ -469,10 +469,13 @@ static bool do_load_game() {
     // (delay_game_render_thread_us), by what brings them to the console's rate.
     {
         static const std::pair<u64, u16> render_delays[] = {
-            {0x0004000000055D00, 6000}, // Luigi's Mansion 2 (JPN)
-            {0x0004000000055E00, 6000}, // Luigi's Mansion: Dark Moon (USA)
-            {0x0004000000055F00, 6000}, // Luigi's Mansion 2 (EUR)
-            {0x00040000000D0000, 6000}, // 路易吉洋馆 2 (the Chinese one)
+            // (0004000000055D00 / 55E00 had been listed here as Luigi's Mansion 2: they are Pokémon X
+            // and Y, which then made 8 frames a second in Lumiose City, slow motion — QQ群 12-02, RP Duo.)
+            {0x0004000000076400, 6000}, // Luigi's Mansion 2 (JPN)
+            {0x0004000000055F00, 6000}, // Luigi's Mansion: Dark Moon (USA)
+            {0x0004000000076500, 6000}, // Luigi's Mansion 2 (EUR)
+            {0x00040000000CFF00, 6000}, // Luigi's Mansion: Dark Moon (KOR)
+            {0x00040000000D0000, 6000}, // 路易吉洋樓2 (TWN), the one 汉化 builds start from
         };
         u16 delay = 0;
         for (const auto& [id, us] : render_delays) {
