@@ -275,6 +275,8 @@ public:
     u32 GetInternalBytesPerPixel() const;
 
     /// Returns the access flags indicative of the surface
+    /// 游典: whether the image may be a render pass's attachment (see the .cpp).
+    bool CanBeAttachment() const noexcept;
     vk::AccessFlags AccessFlags() const noexcept;
 
     /// Returns the pipeline stage flags indicative of the surface

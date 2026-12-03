@@ -1205,7 +1205,7 @@ void ParseCoreOptions(void) {
     // Vulkan pipelines are built on worker threads while the game goes on (what isn't ready yet isn't
     // drawn that frame): built in the frame that first needs them, a new scene stood still for
     // seconds (Luigi's Mansion 2: one frame of 26 s on an Adreno 740).
-    Settings::values.async_shader_compilation = true;
+    Settings::values.async_shader_compilation = !YD_FLAG("sync_pipelines");
 
     ParseCpuOptions();
     ParseSystemOptions();

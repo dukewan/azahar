@@ -150,8 +150,14 @@ void RenderManager::EndRendering() {
             }
             barriers[num_barriers++] = vk::ImageMemoryBarrier{
                 .srcAccessMask = src_access_flags,
+                // 游典: and whatever the next render pass does with it as an attachment (its load is
+                // a read at the attachment's own stage).
                 .dstAccessMask =
-                    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead,
+                    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead |
+                    (is_color ? vk::AccessFlagBits::eColorAttachmentRead |
+                                    vk::AccessFlagBits::eColorAttachmentWrite
+                              : vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                    vk::AccessFlagBits::eDepthStencilAttachmentWrite),
                 .oldLayout = vk::ImageLayout::eGeneral,
                 .newLayout = vk::ImageLayout::eGeneral,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -172,7 +178,7 @@ void RenderManager::EndRendering() {
         }
         cmdbuf.pipelineBarrier(pipeline_flags,
                                vk::PipelineStageFlagBits::eFragmentShader |
-                                   vk::PipelineStageFlagBits::eTransfer,
+                                   vk::PipelineStageFlagBits::eTransfer | pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
                                num_barriers, barriers.data());
     });

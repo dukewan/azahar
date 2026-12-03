@@ -1256,6 +1256,17 @@ u32 Surface::GetInternalBytesPerPixel() const {
     return vk::blockSize(traits.native);
 }
 
+// 游典: an image that can be drawn to is synchronized as one from its first barrier, not from the
+// first time it is a framebuffer — a texture uploaded and then drawn to in the same commands had its
+// upload's barrier end without the attachment's accesses, and the render pass that loads it began
+// unsynchronized with the transition (READ_AFTER_WRITE in the validation layer's synchronization
+// check).
+bool Surface::CanBeAttachment() const noexcept {
+    return is_framebuffer ||
+           static_cast<bool>(traits.usage & (vk::ImageUsageFlagBits::eColorAttachment |
+                                             vk::ImageUsageFlagBits::eDepthStencilAttachment));
+}
+
 vk::AccessFlags Surface::AccessFlags() const noexcept {
     const bool is_color = static_cast<bool>(Aspect() & vk::ImageAspectFlagBits::eColor);
     const vk::AccessFlags attachment_flags =
@@ -1266,7 +1277,7 @@ vk::AccessFlags Surface::AccessFlags() const noexcept {
 
     return vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead |
            vk::AccessFlagBits::eTransferWrite |
-           (is_framebuffer ? attachment_flags : vk::AccessFlagBits::eNone) |
+           (CanBeAttachment() ? attachment_flags : vk::AccessFlagBits::eNone) |
            (is_storage ? vk::AccessFlagBits::eShaderWrite : vk::AccessFlagBits::eNone);
 }
 
@@ -1278,7 +1289,7 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
                        vk::PipelineStageFlagBits::eLateFragmentTests;
 
     return vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eFragmentShader |
-           (is_framebuffer ? attachment_flags : vk::PipelineStageFlagBits::eNone) |
+           (CanBeAttachment() ? attachment_flags : vk::PipelineStageFlagBits::eNone) |
            (is_storage ? vk::PipelineStageFlagBits::eComputeShader
                        : vk::PipelineStageFlagBits::eNone);
 }
