@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <string>
 #include <unistd.h>
 #include "common/yd_stats.h"
 #include <algorithm>
@@ -1000,8 +1001,154 @@ vk::Fence MasterSemaphoreLibRetro::GetFreeFence() {
     return fence;
 }
 
+// 游典: the timeline semaphore the standalone app uses where the driver has one (not a Qualcomm's:
+// Instance blacklists it there), given to the frontend's queue under its lock. With a fence a
+// submission and a thread waiting on each (MasterSemaphoreLibRetro) a Mali-G76 (r26) lost its device
+// in Super Mario 3D Land ten seconds in and in A Link Between Worlds within a minute — this core as
+// upstream builds it too, the standalone app on the same handheld not. Both ran on with this.
+class MasterSemaphoreLibRetroTimeline final : public MasterSemaphore {
+public:
+    explicit MasterSemaphoreLibRetroTimeline(const Instance& instance_) : instance{instance_} {
+        const vk::StructureChain semaphore_chain = {
+            vk::SemaphoreCreateInfo{},
+            vk::SemaphoreTypeCreateInfoKHR{
+                .semaphoreType = vk::SemaphoreType::eTimeline,
+                .initialValue = 0,
+            },
+        };
+        semaphore = instance.GetDevice().createSemaphoreUnique(semaphore_chain.get());
+    }
+
+    void Refresh() override {
+        if (YdStats::device_lost.load()) {
+            return;
+        }
+        try {
+            u64 this_tick{};
+            u64 counter{};
+            do {
+                this_tick = gpu_tick.load(std::memory_order_acquire);
+                counter = instance.GetDevice().getSemaphoreCounterValueKHR(*semaphore);
+                if (counter < this_tick) {
+                    return;
+                }
+            } while (!gpu_tick.compare_exchange_weak(this_tick, counter, std::memory_order_release,
+                                                     std::memory_order_relaxed));
+        } catch (const vk::SystemError& err) {
+            Lost("reading the semaphore", err.what());
+        }
+    }
+
+    void Wait(u64 tick) override {
+        if (IsFree(tick)) {
+            return;
+        }
+        Refresh();
+        if (IsFree(tick)) {
+            return;
+        }
+        const vk::SemaphoreWaitInfoKHR wait_info = {
+            .semaphoreCount = 1,
+            .pSemaphores = &semaphore.get(),
+            .pValues = &tick,
+        };
+        // A second at a time: a lost device is seen, not waited on for ever.
+        while (!YdStats::device_lost.load()) {
+            try {
+                if (instance.GetDevice().waitSemaphoresKHR(&wait_info, 1'000'000'000ull) ==
+                    vk::Result::eSuccess) {
+                    break;
+                }
+            } catch (const vk::SystemError& err) {
+                Lost("waiting", err.what());
+            }
+        }
+        if (YdStats::device_lost.load()) {
+            Free(tick);
+            return;
+        }
+        Refresh();
+    }
+
+    void SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait, vk::Semaphore signal,
+                    u64 signal_value) override {
+        if (!vulkan_intf || YdStats::device_lost.load()) {
+            Free(signal_value);
+            return;
+        }
+        cmdbuf.end();
+
+        const u32 num_signal_semaphores = signal ? 2U : 1U;
+        const std::array signal_values{signal_value, u64(0)};
+        const std::array signal_semaphores{semaphore.get(), signal};
+        const u32 num_wait_semaphores = wait ? 1U : 0U;
+        const std::array wait_values{u64(1)};
+        const std::array wait_semaphores{wait};
+        static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
+            vk::PipelineStageFlagBits::eAllCommands,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        };
+        const vk::TimelineSemaphoreSubmitInfoKHR timeline_si = {
+            .waitSemaphoreValueCount = num_wait_semaphores,
+            .pWaitSemaphoreValues = wait_values.data(),
+            .signalSemaphoreValueCount = num_signal_semaphores,
+            .pSignalSemaphoreValues = signal_values.data(),
+        };
+        const vk::SubmitInfo submit_info = {
+            .pNext = &timeline_si,
+            .waitSemaphoreCount = num_wait_semaphores,
+            .pWaitSemaphores = wait_semaphores.data(),
+            .pWaitDstStageMask = wait_stage_masks.data(),
+            .commandBufferCount = 1u,
+            .pCommandBuffers = &cmdbuf,
+            .signalSemaphoreCount = num_signal_semaphores,
+            .pSignalSemaphores = signal_semaphores.data(),
+        };
+
+        if (vulkan_intf->lock_queue) {
+            vulkan_intf->lock_queue(vulkan_intf->handle);
+        }
+        bool lost = false;
+        std::string why;
+        try {
+            vk::Queue queue{vulkan_intf->queue};
+            queue.submit(submit_info);
+        } catch (const vk::SystemError& err) {
+            lost = true;
+            why = err.what();
+        }
+        if (vulkan_intf->unlock_queue) {
+            vulkan_intf->unlock_queue(vulkan_intf->handle);
+        }
+        if (lost) {
+            Lost("submitting", why.c_str());
+            Free(signal_value);
+        }
+    }
+
+private:
+    void Lost(const char* doing, const char* what) {
+        LOG_CRITICAL(Render_Vulkan, "Device lost while {}: {}", doing, what);
+        YdStats::device_lost = true;
+    }
+    /// What waits for this tick is let go (the device is gone: nothing will signal it).
+    void Free(u64 tick) {
+        u64 known = gpu_tick.load(std::memory_order_acquire);
+        while (known < tick && !gpu_tick.compare_exchange_weak(known, tick)) {
+        }
+    }
+
+    const Instance& instance;
+    vk::UniqueSemaphore semaphore;
+};
+
 // Factory function for scheduler to create LibRetro MasterSemaphore
 std::unique_ptr<MasterSemaphore> CreateLibRetroMasterSemaphore(const Instance& instance) {
+    if (instance.IsTimelineSemaphoreSupported() && !YD_FLAG("fence_semaphore")) {
+        LOG_WARNING(Render_Vulkan, "master semaphore: timeline");
+        return std::make_unique<MasterSemaphoreLibRetroTimeline>(instance);
+    }
+    LOG_WARNING(Render_Vulkan, "master semaphore: a fence a submission");
     return std::make_unique<MasterSemaphoreLibRetro>(instance);
 }
 
