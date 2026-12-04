@@ -1,3 +1,5 @@
+#include <atomic>
+#include <cstdlib>
 // Copyright 2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
@@ -225,6 +227,19 @@ static void UpdateSettings() {
 /**
  * libretro callback; Called every game tick.
  */
+static uint64_t memory_layout_key();
+static void setup_memory_maps();
+static uint64_t published_layout;
+
+namespace SwRenderer {
+extern std::atomic<bool> youdian_skip_draw;
+}
+// The trophy lab (tool/trophies/gba_lab.py) turns drawing off while it runs a game for its memory and on for
+// the frames it takes a picture of (see sw_rasterizer.cpp). A player never calls it.
+extern "C" RETRO_API void youdian_lab_draw(bool on) {
+    SwRenderer::youdian_skip_draw.store(!on, std::memory_order_relaxed);
+}
+
 void retro_run() {
     if (!emu_instance->game_loaded) {
         // Game failed to load (e.g. encrypted ROM, bad path).
@@ -295,6 +310,10 @@ void retro_run() {
     }
 #endif
 
+    // The game's memory again where its layout changed (see setup_memory_maps).
+    if (memory_layout_key() != published_layout)
+        setup_memory_maps();
+
     // Run only-once operations
     if (emu_instance->first_run_loop) {
         emu_instance->first_run_loop = false;
@@ -360,6 +379,26 @@ void retro_run() {
     runs_without_frame = 0;
 }
 
+// The game's memory for whoever reads it (游典's trophies: native/ydcheevos reads a 3DS by virtual address):
+// every mapped block of the process' image (code, .data, .bss), heap and linear heaps, at its virtual address,
+// select 0 — the blocks are seldom a power of two or aligned to one (a linear heap block skipped by an alignment
+// rule left a game's data out). Published again whenever the layout changes: a game maps its heap after it
+// starts, so the map given at loading had only the stack and VRAM.
+static uint64_t memory_layout_key() {
+    auto process = Core::System::GetInstance().Kernel().GetCurrentProcess();
+    if (!process)
+        return 0;
+    uint64_t key = 1469598103934665603ULL;
+    for (const auto& [addr, vma] : process->vm_manager.vma_map) {
+        if (vma.type != Kernel::VMAType::BackingMemory)
+            continue;
+        key = (key ^ vma.base) * 1099511628211ULL;
+        key = (key ^ vma.size) * 1099511628211ULL;
+    }
+    return key;
+}
+
+
 static void setup_memory_maps() {
     auto process = Core::System::GetInstance().Kernel().GetCurrentProcess();
     if (!process)
@@ -373,15 +412,11 @@ static void setup_memory_maps() {
         if (vma.size == 0 || !vma.backing_memory)
             continue;
 
-        // Only expose the well-known user-accessible memory regions
         uint64_t flags = 0;
-        if (vma.base >= Memory::HEAP_VADDR && vma.base < Memory::HEAP_VADDR_END) {
-            flags = RETRO_MEMDESC_SYSTEM_RAM;
-        } else if (vma.base >= Memory::LINEAR_HEAP_VADDR &&
-                   vma.base < Memory::LINEAR_HEAP_VADDR_END) {
-            flags = RETRO_MEMDESC_SYSTEM_RAM;
-        } else if (vma.base >= Memory::NEW_LINEAR_HEAP_VADDR &&
-                   vma.base < Memory::NEW_LINEAR_HEAP_VADDR_END) {
+        if ((vma.base >= Memory::PROCESS_IMAGE_VADDR && vma.base < Memory::PROCESS_IMAGE_VADDR_END) ||
+            (vma.base >= Memory::HEAP_VADDR && vma.base < Memory::HEAP_VADDR_END) ||
+            (vma.base >= Memory::LINEAR_HEAP_VADDR && vma.base < Memory::LINEAR_HEAP_VADDR_END) ||
+            (vma.base >= Memory::NEW_LINEAR_HEAP_VADDR && vma.base < Memory::NEW_LINEAR_HEAP_VADDR_END)) {
             flags = RETRO_MEMDESC_SYSTEM_RAM;
         } else if (vma.base >= Memory::VRAM_VADDR && vma.base < Memory::VRAM_VADDR_END) {
             flags = RETRO_MEMDESC_VIDEO_RAM;
@@ -389,33 +424,25 @@ static void setup_memory_maps() {
             continue;
         }
 
+        // A block right after the last one, in virtual and in host memory alike, is one block.
+        if (!descs.empty()) {
+            auto& last = descs.back();
+            if (last.flags == flags && last.start + last.len == vma.base &&
+                static_cast<u8*>(last.ptr) + last.len == vma.backing_memory.GetPtr()) {
+                last.len += vma.size;
+                continue;
+            }
+        }
+
         retro_memory_descriptor desc = {};
         desc.flags = flags;
         desc.ptr = const_cast<u8*>(vma.backing_memory.GetPtr());
         desc.start = vma.base;
         desc.len = vma.size;
-
-        // select=0 requires power-of-2 len AND start aligned to len.
-        // When that doesn't hold, compute a select mask instead.
-        bool need_select = (vma.size & (vma.size - 1)) != 0;
-        if (!need_select && (vma.base & (vma.size - 1)) != 0)
-            need_select = true;
-
-        if (need_select) {
-            uint64_t np2 = 1;
-            while (np2 < vma.size)
-                np2 <<= 1;
-            if (vma.base & (np2 - 1)) {
-                LOG_WARNING(Frontend, "VMA at 0x{:08X} size 0x{:X} not aligned, skipping", vma.base,
-                            vma.size);
-                continue;
-            }
-            desc.select = ~(np2 - 1);
-        }
-
         descs.push_back(desc);
     }
 
+    published_layout = memory_layout_key();
     if (!descs.empty()) {
         retro_memory_map map = {descs.data(), static_cast<unsigned>(descs.size())};
         LibRetro::SetMemoryMaps(&map);
