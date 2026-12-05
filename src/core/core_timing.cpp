@@ -120,6 +120,16 @@ void Timing::UnscheduleEvent(const TimingEventType* event_type, std::uintptr_t u
     // TODO:remove events from ts_queue
 }
 
+std::size_t Timing::CountEvents(const TimingEventType* event_type) const {
+    std::size_t n = 0;
+    for (const auto& timer : timers) {
+        for (const auto& e : timer->event_queue) {
+            n += e.type == event_type;
+        }
+    }
+    return n;
+}
+
 void Timing::RemoveEvent(const TimingEventType* event_type) {
     if (event_queue_locked) {
         return;

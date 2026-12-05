@@ -30,6 +30,13 @@ void CheatEngine::Connect(u32 process_id) {
     event = system.CoreTiming().RegisterEvent(
         "CheatCore::run_event",
         [this](u64 thread_id, s64 cycle_late) { RunCallback(thread_id, cycle_late); });
+    // youdian: a save state loaded brings the run event that was queued when it was made, and this
+    // queued one more — one more each time a state was loaded and saved again (游典's 上次退出 is both,
+    // every time a game is left and opened), cheats run that many times a tick. Once only.
+    if (const auto queued = system.CoreTiming().CountEvents(event); queued > 0) {
+        LOG_WARNING(Core, "cheats: {} run event(s) were queued already, kept to one", queued);
+    }
+    system.CoreTiming().UnscheduleEvent(event, 0);
     system.CoreTiming().ScheduleEvent(run_interval_ticks, event);
 }
 

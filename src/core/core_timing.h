@@ -266,6 +266,8 @@ public:
                        bool thread_safe_mode = false);
 
     void UnscheduleEvent(const TimingEventType* event_type, std::uintptr_t user_data);
+    /// youdian: how many of [event_type] are queued, on every timer.
+    std::size_t CountEvents(const TimingEventType* event_type) const;
 
     /// We only permit one event of each type in the queue at a time.
     void RemoveEvent(const TimingEventType* event_type);
