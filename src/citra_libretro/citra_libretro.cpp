@@ -531,6 +531,13 @@ static bool do_load_game() {
         LOG_WARNING(Frontend, "program {:016X}, render thread delay {} us", program_id, delay);
     }
 
+    // (游典) This build reads its cheat file again at retro_cheat_reset: said to the frontend by a file
+    {
+        const std::string cheats_dir = FileUtil::GetUserPath(FileUtil::UserPath::CheatsDir);
+        FileUtil::CreateFullPath(cheats_dir);
+        FileUtil::WriteStringToFile(true, cheats_dir + ".live", "1");
+    }
+
     if (Settings::values.use_disk_shader_cache) {
         Core::System::GetInstance().GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(
             false, nullptr);
@@ -966,6 +973,14 @@ size_t retro_get_memory_size(unsigned id) {
     return 0;
 }
 
-void retro_cheat_reset() {}
+// (游典) The cheats are the core's own file (<user>/cheats/<title id>.txt, Gateway's format), which the
+// frontend writes: asked to reset its cheats, the core reads that file again — a cheat switched in the
+// frontend's menu is on or off from the next frame, not from the next start of the game. A game that is
+// loaded leaves `.live` in the cheats folder, by which the frontend knows this build does so.
+void retro_cheat_reset() {
+    if (emu_instance && emu_instance->game_loaded) {
+        Core::System::GetInstance().CheatEngine().ReloadCheatFile();
+    }
+}
 
 void retro_cheat_set(unsigned index, bool enabled, const char* code) {}

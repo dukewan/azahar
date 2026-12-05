@@ -47,6 +47,10 @@ public:
     /// Loads the cheat file from disk for the specified title id.
     void LoadCheatFile(u64 title_id);
 
+    /// (游典) The file of the title that is loaded read again: its cheats and which are on, as they are now
+    /// (LoadCheatFile leaves a title it has read alone). False where no title is loaded.
+    bool ReloadCheatFile();
+
     /// Saves currently active cheats to file for the specified title id.
     void SaveCheatFile(u64 title_id) const;
 
