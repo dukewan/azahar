@@ -309,6 +309,49 @@ void AppLoader_NCCH::ParseRegionLockoutInfo(u64 program_id) {
             }
             region_lockout >>= 1;
         }
+        // A game set free of its region (a translation's ROM, mostly): the region it was made for, by
+        // its product code's last letter (CTR-P-AJRJ: Japan), alone — else the first region that has
+        // the system's language is taken (USA for English), and a Japanese game then looks for the
+        // files of a language it never had (Majora's Mask 3D in Chinese: a null pointer at start).
+        if (preferred_regions.size() > 1) {
+            const auto& code = base_ncch.ncch_header.product_code;
+            char last = 0;
+            for (std::size_t i = 0; i < sizeof(code) && code[i] != 0; ++i) {
+                last = static_cast<char>(code[i]);
+            }
+            int made_for = -1;
+            switch (last) {
+            case 'J':
+                made_for = 0;
+                break;
+            case 'E':
+                made_for = 1;
+                break;
+            case 'P':
+                made_for = 2;
+                break;
+            case 'U':
+                made_for = 3;
+                break;
+            case 'C':
+                made_for = 4;
+                break;
+            case 'K':
+                made_for = 5;
+                break;
+            case 'T':
+                made_for = 6;
+                break;
+            default:
+                break;
+            }
+            if (made_for >= 0 && std::find(preferred_regions.begin(), preferred_regions.end(),
+                                           static_cast<u32>(made_for)) != preferred_regions.end()) {
+                LOG_INFO(Loader, "Region-free game made for region {} (product code ...{})", made_for,
+                         last);
+                preferred_regions.assign(1, static_cast<u32>(made_for));
+            }
+        }
     } else {
         const auto region = Core::GetSystemTitleRegion(program_id);
         if (region.has_value()) {

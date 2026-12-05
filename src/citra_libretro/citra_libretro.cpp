@@ -1,7 +1,11 @@
+#include <atomic>
+#include <cstdlib>
 // Copyright 2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
+#include <chrono>
 #include <list>
 #include <numeric>
 #include <vector>
@@ -49,6 +53,9 @@
 #include "core/hle/kernel/memory.h"
 #include "core/hle/kernel/process.h"
 #include "core/loader/loader.h"
+#include "core/hle/service/am/am.h"
+#include "core/hle/service/fs/archive.h"
+#include <cctype>
 #include "core/memory.h"
 
 #ifdef HAVE_LIBRETRO_VFS
@@ -57,12 +64,17 @@
 
 class CitraLibRetro {
 public:
-    CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
+    // Warnings and errors only: at Debug every message was formatted first and dropped by the
+    // frontend after (several a frame in some games).
+    CitraLibRetro() : log_filter(Common::Log::Level::Warning) {}
 
     Common::Log::Filter log_filter;
     std::unique_ptr<EmuWindow_LibRetro> emu_window;
     bool game_loaded = false;
     bool first_run_loop = true;
+    // The game's own CPU stopped on an error (an undefined instruction, a jump to nowhere): said
+    // once, then the last frame stays — it had gone on, a register dump logged every frame.
+    bool game_crashed = false;
     struct retro_hw_render_callback hw_render{};
 };
 
@@ -215,10 +227,33 @@ static void UpdateSettings() {
 /**
  * libretro callback; Called every game tick.
  */
+static uint64_t memory_layout_key();
+static void setup_memory_maps();
+static uint64_t published_layout;
+
+#ifndef ANDROID // (this fork builds no software renderer on Android; the lab runs on a computer)
+namespace SwRenderer {
+extern std::atomic<bool> youdian_skip_draw;
+}
+#endif
+// The trophy lab (tool/trophies/gba_lab.py) turns drawing off while it runs a game for its memory and on for
+// the frames it takes a picture of (see sw_rasterizer.cpp). A player never calls it.
+extern "C" RETRO_API void youdian_lab_draw([[maybe_unused]] bool on) {
+#ifndef ANDROID
+    SwRenderer::youdian_skip_draw.store(!on, std::memory_order_relaxed);
+#endif
+}
+
 void retro_run() {
     if (!emu_instance->game_loaded) {
         // Game failed to load (e.g. encrypted ROM, bad path).
         // Present an empty frame so RetroArch doesn't hang.
+        LibRetro::PollInput();
+        LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+        return;
+    }
+
+    if (emu_instance->game_crashed) {
         LibRetro::PollInput();
         LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
         return;
@@ -279,13 +314,36 @@ void retro_run() {
     }
 #endif
 
+    // The game's memory again where its layout changed (see setup_memory_maps).
+    if (memory_layout_key() != published_layout)
+        setup_memory_maps();
+
     // Run only-once operations
     if (emu_instance->first_run_loop) {
         emu_instance->first_run_loop = false;
         Core::System::GetInstance().RegisterCoreLoopThreadId();
     }
 
+    // A game that never gets to a frame (running bytes that aren't code, round and round) is given
+    // up on: back to the frontend after 4 s without one, and said to have stopped after five such in
+    // a row — it had kept the frontend inside retro_run for good, a black screen that took no button.
+    if (YdStats::device_lost.load() && !emu_instance->game_crashed) {
+        emu_instance->game_crashed = true;
+        LibRetro::DisplayMessage("Fatal Error: the graphics driver stopped (device lost)");
+        LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+        return;
+    }
+    const auto run_started = std::chrono::steady_clock::now();
+    static int runs_without_frame = 0;
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
+        if (std::chrono::steady_clock::now() - run_started > std::chrono::seconds(4)) {
+            if (++runs_without_frame >= 5) {
+                emu_instance->game_crashed = true;
+                LibRetro::DisplayMessage("Fatal Error: the game stopped responding");
+            }
+            LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+            return;
+        }
         auto result = Core::System::GetInstance().RunLoop();
 
         if (result != Core::System::ResultStatus::Success) {
@@ -305,6 +363,10 @@ void retro_run() {
                       errorContent + " in the transferable and pipeline folders in " +
                       FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir) + "vulkan";
                 break;
+            case Core::System::ResultStatus::ErrorCoreExceptionRaised:
+                msg = "Fatal Error: the game crashed (CPU exception)";
+                emu_instance->game_crashed = true;
+                break;
             default:
                 msg = "Fatal Error encountered (" + std::to_string(static_cast<int>(result)) +
                       "): " + errorContent;
@@ -312,9 +374,34 @@ void retro_run() {
             }
 
             LibRetro::DisplayMessage(msg.c_str());
+            if (emu_instance->game_crashed) {
+                LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+                return;
+            }
         }
     }
+    runs_without_frame = 0;
 }
+
+// The game's memory for whoever reads it (游典's trophies: native/ydcheevos reads a 3DS by virtual address):
+// every mapped block of the process' image (code, .data, .bss), heap and linear heaps, at its virtual address,
+// select 0 — the blocks are seldom a power of two or aligned to one (a linear heap block skipped by an alignment
+// rule left a game's data out). Published again whenever the layout changes: a game maps its heap after it
+// starts, so the map given at loading had only the stack and VRAM.
+static uint64_t memory_layout_key() {
+    auto process = Core::System::GetInstance().Kernel().GetCurrentProcess();
+    if (!process)
+        return 0;
+    uint64_t key = 1469598103934665603ULL;
+    for (const auto& [addr, vma] : process->vm_manager.vma_map) {
+        if (vma.type != Kernel::VMAType::BackingMemory)
+            continue;
+        key = (key ^ vma.base) * 1099511628211ULL;
+        key = (key ^ vma.size) * 1099511628211ULL;
+    }
+    return key;
+}
+
 
 static void setup_memory_maps() {
     auto process = Core::System::GetInstance().Kernel().GetCurrentProcess();
@@ -329,15 +416,11 @@ static void setup_memory_maps() {
         if (vma.size == 0 || !vma.backing_memory)
             continue;
 
-        // Only expose the well-known user-accessible memory regions
         uint64_t flags = 0;
-        if (vma.base >= Memory::HEAP_VADDR && vma.base < Memory::HEAP_VADDR_END) {
-            flags = RETRO_MEMDESC_SYSTEM_RAM;
-        } else if (vma.base >= Memory::LINEAR_HEAP_VADDR &&
-                   vma.base < Memory::LINEAR_HEAP_VADDR_END) {
-            flags = RETRO_MEMDESC_SYSTEM_RAM;
-        } else if (vma.base >= Memory::NEW_LINEAR_HEAP_VADDR &&
-                   vma.base < Memory::NEW_LINEAR_HEAP_VADDR_END) {
+        if ((vma.base >= Memory::PROCESS_IMAGE_VADDR && vma.base < Memory::PROCESS_IMAGE_VADDR_END) ||
+            (vma.base >= Memory::HEAP_VADDR && vma.base < Memory::HEAP_VADDR_END) ||
+            (vma.base >= Memory::LINEAR_HEAP_VADDR && vma.base < Memory::LINEAR_HEAP_VADDR_END) ||
+            (vma.base >= Memory::NEW_LINEAR_HEAP_VADDR && vma.base < Memory::NEW_LINEAR_HEAP_VADDR_END)) {
             flags = RETRO_MEMDESC_SYSTEM_RAM;
         } else if (vma.base >= Memory::VRAM_VADDR && vma.base < Memory::VRAM_VADDR_END) {
             flags = RETRO_MEMDESC_VIDEO_RAM;
@@ -345,33 +428,25 @@ static void setup_memory_maps() {
             continue;
         }
 
+        // A block right after the last one, in virtual and in host memory alike, is one block.
+        if (!descs.empty()) {
+            auto& last = descs.back();
+            if (last.flags == flags && last.start + last.len == vma.base &&
+                static_cast<u8*>(last.ptr) + last.len == vma.backing_memory.GetPtr()) {
+                last.len += vma.size;
+                continue;
+            }
+        }
+
         retro_memory_descriptor desc = {};
         desc.flags = flags;
         desc.ptr = const_cast<u8*>(vma.backing_memory.GetPtr());
         desc.start = vma.base;
         desc.len = vma.size;
-
-        // select=0 requires power-of-2 len AND start aligned to len.
-        // When that doesn't hold, compute a select mask instead.
-        bool need_select = (vma.size & (vma.size - 1)) != 0;
-        if (!need_select && (vma.base & (vma.size - 1)) != 0)
-            need_select = true;
-
-        if (need_select) {
-            uint64_t np2 = 1;
-            while (np2 < vma.size)
-                np2 <<= 1;
-            if (vma.base & (np2 - 1)) {
-                LOG_WARNING(Frontend, "VMA at 0x{:08X} size 0x{:X} not aligned, skipping", vma.base,
-                            vma.size);
-                continue;
-            }
-            desc.select = ~(np2 - 1);
-        }
-
         descs.push_back(desc);
     }
 
+    published_layout = memory_layout_key();
     if (!descs.empty()) {
         retro_memory_map map = {descs.data(), static_cast<unsigned>(descs.size())};
         LibRetro::SetMemoryMaps(&map);
@@ -417,6 +492,29 @@ static bool do_load_game() {
     u64 program_id{};
     Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id);
     Core::System::GetInstance().GPU().ApplyPerProgramSettings(program_id);
+
+    // 游典: games a 3DS runs at 30 a second only because its GPU needs two refreshes for a frame —
+    // they neither wait for the screen nor ask for it twice in a refresh, so here they drew 60 a
+    // second at twice the work (Luigi's Mansion 2 on an Adreno 740 at 4x: 8 a second for it). Their
+    // render thread is held back after each command list as Azahar's own setting does it
+    // (delay_game_render_thread_us), by what brings them to the console's rate.
+    {
+        static const std::pair<u64, u16> render_delays[] = {
+            // (0004000000055D00 / 55E00 had been listed here as Luigi's Mansion 2: they are Pokémon X
+            // and Y, which then made 8 frames a second in Lumiose City, slow motion — QQ群 12-02, RP Duo.)
+            {0x0004000000076400, 6000}, // Luigi's Mansion 2 (JPN)
+            {0x0004000000055F00, 6000}, // Luigi's Mansion: Dark Moon (USA)
+            {0x0004000000076500, 6000}, // Luigi's Mansion 2 (EUR)
+            {0x00040000000CFF00, 6000}, // Luigi's Mansion: Dark Moon (KOR)
+            {0x00040000000D0000, 6000}, // 路易吉洋樓2 (TWN), the one 汉化 builds start from
+        };
+        u16 delay = 0;
+        for (const auto& [id, us] : render_delays) {
+            if (id == program_id) delay = us;
+        }
+        Settings::values.delay_game_render_thread_us = delay;
+        LOG_WARNING(Frontend, "program {:016X}, render thread delay {} us", program_id, delay);
+    }
 
     if (Settings::values.use_disk_shader_cache) {
         Core::System::GetInstance().GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(
@@ -505,11 +603,101 @@ void retro_reset() {
     Core::System::GetInstance().Shutdown();
     emu_instance->game_loaded = do_load_game();
     emu_instance->first_run_loop = true;
+    emu_instance->game_crashed = false;
+    YdStats::device_lost = false;
 }
 
 /**
  * libretro callback; Called when a game is to be loaded.
  */
+
+// —— 游典: installing .cia files ————————————————————————————————————————————————————————————————
+static bool YdIsCia(const std::string& path) {
+    std::string lower = path;
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower.ends_with(".cia") || lower.ends_with(".zcia");
+}
+
+static bool YdInstalled(u64 tid) {
+    return FileUtil::Exists(Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, tid));
+}
+
+/// Installs [path] unless that title is installed already: false when it couldn't be (said).
+static bool YdInstallOne(const std::string& path, u64 tid, bool required) {
+    if (YdInstalled(tid)) {
+        return true;
+    }
+    bool compressed = false, bundle = false;
+    auto check = Service::AM::CheckCIAToInstall(path, compressed, bundle);
+    if (check == Service::AM::InstallStatus::ErrorEncrypted) {
+        LOG_ERROR(Frontend, "youdian: {} is an encrypted CIA", path);
+        if (required) LibRetro::DisplayMessage("This CIA is encrypted: decrypt it before use with Azahar.");
+        return false;
+    }
+    LOG_INFO(Frontend, "youdian: installing {} ({:016X})", path, tid);
+    auto result = Service::AM::InstallCIA(path);
+    if (result != Service::AM::InstallStatus::Success) {
+        LOG_ERROR(Frontend, "youdian: installing {} failed ({})", path, static_cast<u32>(result));
+        if (required) {
+            LibRetro::DisplayMessage(result == Service::AM::InstallStatus::ErrorEncrypted
+                                         ? "This CIA is encrypted: decrypt it before use with Azahar."
+                                         : "Failed to install the CIA.");
+        }
+        return false;
+    }
+    LOG_INFO(Frontend, "youdian: installed {:016X}", tid);
+    return true;
+}
+
+static bool YoudianInstallCias(std::string& file_path) {
+    const std::string original = file_path;
+    u64 tid = 0;
+    if (YdIsCia(file_path)) {
+        auto infos = Service::AM::GetCIAInfos(file_path);
+        if (infos.Failed()) {
+            LibRetro::DisplayMessage("Failed to read the CIA.");
+            return false;
+        }
+        tid = infos.Unwrap().first.tid;
+        if (!YdInstallOne(file_path, tid, true)) {
+            return false;
+        }
+        file_path = Service::AM::GetTitleContentPath(Service::FS::MediaType::SDMC, tid);
+        LOG_INFO(Frontend, "youdian: booting the installed {:016X}: {}", tid, file_path);
+    } else if (auto loader = Loader::GetLoader(file_path)) {
+        if (loader->ReadProgramId(tid) != Loader::ResultStatus::Success) {
+            return true;
+        }
+    }
+    if (tid == 0) {
+        return true;
+    }
+    // Its update (0004000E) and DLC (0004008C) .cia files in the same folder, installed once.
+    const u32 low = static_cast<u32>(tid & 0xFFFFFFFF);
+    const auto slash = original.find_last_of('/');
+    if (slash == std::string::npos) {
+        return true;
+    }
+    const std::string dir = original.substr(0, slash);
+    FileUtil::FSTEntry entries;
+    FileUtil::ScanDirectoryTree(dir, entries, 0);
+    for (const auto& e : entries.children) {
+        if (e.isDirectory || !YdIsCia(e.physicalName)) {
+            continue;
+        }
+        auto infos = Service::AM::GetCIAInfos(e.physicalName);
+        if (infos.Failed()) {
+            continue;
+        }
+        const u64 other = infos.Unwrap().first.tid;
+        const u32 high = static_cast<u32>(other >> 32);
+        if (static_cast<u32>(other & 0xFFFFFFFF) == low && (high == 0x0004000E || high == 0x0004008C)) {
+            YdInstallOne(e.physicalName, other, false);
+        }
+    }
+    return true;
+}
+
 bool retro_load_game(const struct retro_game_info* info) {
     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
 
@@ -527,6 +715,12 @@ bool retro_load_game(const struct retro_game_info* info) {
     // If using HW rendering, don't actually load the game here. azahar wants
     // the graphics context ready and available before calling System::Load.
     LibRetro::settings.file_path = info->path;
+
+    // 游典: a .cia (decrypted) installed onto the emulated SD card and the installed title booted; the
+    // game's update and DLC .cia files beside it installed too. Encrypted ones refused, never decrypted.
+    if (!YoudianInstallCias(LibRetro::settings.file_path)) {
+        return false;
+    }
 
     // Early validation: check that the ROM can be loaded before committing to
     // the HW renderer setup. Without this, failures (encrypted ROMs, bad files)

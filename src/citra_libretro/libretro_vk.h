@@ -16,6 +16,8 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
+#include <chrono>
+#include <utility>
 #include "libretro_vulkan.h"
 
 VK_DEFINE_HANDLE(VmaAllocation)
@@ -156,6 +158,18 @@ public:
     }
     GpuSpanMeter::Sum TakeCopyTime() noexcept {
         return {};
+    }
+    // (游典) What the renderer asks of the app's window since: the frontend shows and paces the frames here.
+    std::chrono::nanoseconds RefreshPeriod() const {
+        return std::chrono::nanoseconds{16'666'667};
+    }
+    void SetImagePeriod([[maybe_unused]] double nanoseconds) {}
+    void SetNativeScale([[maybe_unused]] float scale) {}
+    bool IsOutputReduced() const noexcept {
+        return false;
+    }
+    std::pair<u32, std::chrono::nanoseconds> TakeLateImages() {
+        return {0, std::chrono::nanoseconds{0}};
     }
 
     vk::Format GetSurfaceFormat() const noexcept {

@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <string>
+#include <unistd.h>
+#include "common/yd_stats.h"
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -89,24 +92,60 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         }
     }
 
-    // Add extensions we want (if available)
+    // 游典: the device has everything Instance::CreateDevice (vk_instance.cpp) will go on to use.
+    // That function only detects under libretro — the device is this one — and takes every extension
+    // the GPU lists as enabled (renderpass2, depth-stencil resolve, 8-bit indices, robustness2, the
+    // pipeline cache control…) with their features. Only a handful were enabled here: the renderer
+    // then called into extensions the device didn't have, which is undefined (an Adreno 740 went
+    // down with it under one game, the handheld restarting). The same list, the same blacklists.
+    PFN_vkGetPhysicalDeviceProperties vkGetPhysicalDeviceProperties =
+        (PFN_vkGetPhysicalDeviceProperties)get_instance_proc_addr(instance,
+                                                                  "vkGetPhysicalDeviceProperties");
+    VkPhysicalDeviceProperties gpu_properties{};
+    vkGetPhysicalDeviceProperties(gpu, &gpu_properties);
+    const bool is_turnip = strstr(gpu_properties.deviceName, "Turnip") != nullptr;
+    const bool is_qualcomm = gpu_properties.vendorID == 0x5143 && !is_turnip;
+    const bool is_arm = gpu_properties.vendorID == 0x13B5;
+    const bool is_nvidia = gpu_properties.vendorID == 0x10DE;
+
     AddExtensionIfAvailable(enabled_exts, available_exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     AddExtensionIfAvailable(enabled_exts, available_exts, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+    const bool has_renderpass2 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
+    if (has_renderpass2) {
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
+    }
     AddExtensionIfAvailable(enabled_exts, available_exts,
                             VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
     AddExtensionIfAvailable(enabled_exts, available_exts,
                             VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     AddExtensionIfAvailable(enabled_exts, available_exts, VK_EXT_TOOLING_INFO_EXTENSION_NAME);
     AddExtensionIfAvailable(enabled_exts, available_exts, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
-    const bool has_custom_border_color = AddExtensionIfAvailable(
-        enabled_exts, available_exts, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-
-    // These are beneficial but blacklisted on some platforms due to driver bugs
-    // For now, let the Instance class handle these decisions
-    // AddExtensionIfAvailable(enabled_exts, available_exts,
-    // VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
-    // AddExtensionIfAvailable(enabled_exts, available_exts,
-    // VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_timeline_semaphore =
+        !is_qualcomm && !is_turnip &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+    const bool has_extended_dynamic_state =
+        !is_arm && !is_qualcomm &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_custom_border_color =
+        !is_qualcomm && AddExtensionIfAvailable(enabled_exts, available_exts,
+                                                VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    const bool has_index_type_uint8 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME);
+    const bool has_robustness2 =
+        AddExtensionIfAvailable(enabled_exts, available_exts, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    const bool has_fragment_shader_interlock =
+        !is_nvidia && AddExtensionIfAvailable(enabled_exts, available_exts,
+                                              VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME);
+    const bool has_pipeline_creation_cache_control =
+        !is_nvidia &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME);
+    const bool has_fragment_shader_barycentric = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
 
     // Merge frontend's required features with our baseline
     VkPhysicalDeviceFeatures merged_features{};
@@ -119,22 +158,75 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         }
     }
 
-    // Query actual device features so we only request what's supported
-    PFN_vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures =
-        (PFN_vkGetPhysicalDeviceFeatures)get_instance_proc_addr(instance,
-                                                                "vkGetPhysicalDeviceFeatures");
-    VkPhysicalDeviceFeatures device_features{};
-    vkGetPhysicalDeviceFeatures(gpu, &device_features);
+    // Each enabled extension's features as the GPU has them (asked for in one chain, then handed to
+    // vkCreateDevice as they came back: what it supports of each, on).
+    VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_state_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_color_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
+    VkPhysicalDeviceIndexTypeUint8FeaturesEXT index_uint8_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT};
+    VkPhysicalDeviceRobustness2FeaturesEXT robustness2_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT interlock_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
+    VkPhysicalDevicePipelineCreationCacheControlFeaturesEXT cache_control_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT};
+    VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR barycentric_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR};
+    void* feature_chain = nullptr;
+    const auto link = [&feature_chain](bool wanted, auto& features) {
+        if (wanted) {
+            features.pNext = feature_chain;
+            feature_chain = &features;
+        }
+    };
+    link(has_timeline_semaphore, timeline_features);
+    link(has_extended_dynamic_state, dynamic_state_features);
+    link(has_custom_border_color, custom_border_color_features);
+    link(has_index_type_uint8, index_uint8_features);
+    link(has_robustness2, robustness2_features);
+    link(has_fragment_shader_interlock, interlock_features);
+    link(has_pipeline_creation_cache_control, cache_control_features);
+    link(has_fragment_shader_barycentric, barycentric_features);
 
-    // Request features we want, gated by actual device support
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    supported.pNext = feature_chain;
+    PFN_vkGetPhysicalDeviceFeatures2 vkGetPhysicalDeviceFeatures2 =
+        (PFN_vkGetPhysicalDeviceFeatures2)get_instance_proc_addr(instance,
+                                                                 "vkGetPhysicalDeviceFeatures2");
+    VkPhysicalDeviceFeatures device_features{};
+    if (vkGetPhysicalDeviceFeatures2) {
+        vkGetPhysicalDeviceFeatures2(gpu, &supported);
+        device_features = supported.features;
+        // Of robustness2 only the null descriptor is used (the rest costs for nothing).
+        robustness2_features.robustBufferAccess2 = VK_FALSE;
+        robustness2_features.robustImageAccess2 = VK_FALSE;
+    } else {
+        PFN_vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures =
+            (PFN_vkGetPhysicalDeviceFeatures)get_instance_proc_addr(
+                instance, "vkGetPhysicalDeviceFeatures");
+        vkGetPhysicalDeviceFeatures(gpu, &device_features);
+        feature_chain = nullptr;
+    }
+
+    // The base features Instance::CreateDevice asks for, where the GPU has them
+    if (device_features.robustBufferAccess)
+        merged_features.robustBufferAccess = VK_TRUE;
     if (device_features.geometryShader)
         merged_features.geometryShader = VK_TRUE;
+    if (device_features.sampleRateShading)
+        merged_features.sampleRateShading = VK_TRUE;
     if (device_features.logicOp)
         merged_features.logicOp = VK_TRUE;
     if (device_features.samplerAnisotropy)
         merged_features.samplerAnisotropy = VK_TRUE;
     if (device_features.fragmentStoresAndAtomics)
         merged_features.fragmentStoresAndAtomics = VK_TRUE;
+    if (device_features.shaderStorageImageMultisample)
+        merged_features.shaderStorageImageMultisample = VK_TRUE;
     if (device_features.shaderClipDistance)
         merged_features.shaderClipDistance = VK_TRUE;
 
@@ -170,15 +262,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
 
     VkPhysicalDeviceFeatures2 enabled_features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     enabled_features.features = merged_features;
-
-    VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_color_features{
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
-    if (has_custom_border_color) {
-        custom_border_color_features.customBorderColors = VK_TRUE;
-        custom_border_color_features.customBorderColorWithoutFormat = VK_TRUE;
-        custom_border_color_features.pNext = enabled_features.pNext;
-        enabled_features.pNext = &custom_border_color_features;
-    }
+    enabled_features.pNext = feature_chain;
 
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_info.queueCreateInfoCount = 1;
@@ -699,6 +783,23 @@ void PresentWindow::Present(Frame* frame) {
         return;
     }
 
+    // The frame's commands are handed to the worker thread (Scheduler::Flush): until it has given
+    // them to the queue, a frontend that reads the image right away (游典 copies it for OpenGL ES in
+    // its video callback) would get the frame before.
+    scheduler.WaitWorker();
+
+    {
+        static int checked = -1;
+        if (checked < 0) checked = access("/storage/emulated/0/youdian-romtest/stats", F_OK) == 0;
+        if (checked && YdStats::frames.fetch_add(1) + 1 >= 60) {
+            std::string line;
+#define X(name) line += fmt::format(#name "={} ", YdStats::name.exchange(0));
+            YD_STATS(X)
+#undef X
+            LOG_WARNING(Render_Vulkan, "stats/60 frames: {}", line);
+        }
+    }
+
     // CRITICAL: Use persistent struct to avoid stack lifetime issues!
     // RetroArch may cache this pointer for frame duping during pause
     persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
@@ -783,6 +884,15 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         return;
     }
 
+    // 游典: a lost device (an Adreno under Luigi's Mansion 2) had ended the process here. Nothing more
+    // is given to it; what waits for this work is let go, and retro_run tells the frontend.
+    if (YdStats::device_lost.load()) {
+        gpu_tick.store(signal_value, std::memory_order_release);
+        std::scoped_lock lock{free_mutex};
+        free_cv.notify_all();
+        return;
+    }
+
     cmdbuf.end();
 
     // Get a fence from the pool
@@ -816,7 +926,12 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         if (vulkan_intf->unlock_queue) {
             vulkan_intf->unlock_queue(vulkan_intf->handle);
         }
-        UNREACHABLE_MSG("Device lost during submit: {}", err.what());
+        LOG_CRITICAL(Render_Vulkan, "Device lost during submit: {}", err.what());
+        YdStats::device_lost = true;
+        gpu_tick.store(signal_value, std::memory_order_release);
+        std::scoped_lock lock{free_mutex};
+        free_cv.notify_all();
+        return;
     } catch (...) {
         if (vulkan_intf->unlock_queue) {
             vulkan_intf->unlock_queue(vulkan_intf->handle);
@@ -851,13 +966,18 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
         }
 
         // Wait for fence (blocks only this background thread)
-        const vk::Result result = device.waitForFences(fence, true, UINT64_MAX);
-        if (result != vk::Result::eSuccess) {
-            LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
-        }
+        try {
+            const vk::Result result = device.waitForFences(fence, true, UINT64_MAX);
+            if (result != vk::Result::eSuccess) {
+                LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
+            }
 
-        // Reset fence and return to pool
-        device.resetFences(fence);
+            // Reset fence and return to pool
+            device.resetFences(fence);
+        } catch (const vk::SystemError& err) {
+            LOG_CRITICAL(Render_Vulkan, "Device lost while waiting: {}", err.what());
+            YdStats::device_lost = true;
+        }
 
         // Update GPU tick - signals main thread's Wait()
         gpu_tick.store(signal_value, std::memory_order_release);
@@ -883,8 +1003,154 @@ vk::Fence MasterSemaphoreLibRetro::GetFreeFence() {
     return fence;
 }
 
+// 游典: the timeline semaphore the standalone app uses where the driver has one (not a Qualcomm's:
+// Instance blacklists it there), given to the frontend's queue under its lock. With a fence a
+// submission and a thread waiting on each (MasterSemaphoreLibRetro) a Mali-G76 (r26) lost its device
+// in Super Mario 3D Land ten seconds in and in A Link Between Worlds within a minute — this core as
+// upstream builds it too, the standalone app on the same handheld not. Both ran on with this.
+class MasterSemaphoreLibRetroTimeline final : public MasterSemaphore {
+public:
+    explicit MasterSemaphoreLibRetroTimeline(const Instance& instance_) : instance{instance_} {
+        const vk::StructureChain semaphore_chain = {
+            vk::SemaphoreCreateInfo{},
+            vk::SemaphoreTypeCreateInfoKHR{
+                .semaphoreType = vk::SemaphoreType::eTimeline,
+                .initialValue = 0,
+            },
+        };
+        semaphore = instance.GetDevice().createSemaphoreUnique(semaphore_chain.get());
+    }
+
+    void Refresh() override {
+        if (YdStats::device_lost.load()) {
+            return;
+        }
+        try {
+            u64 this_tick{};
+            u64 counter{};
+            do {
+                this_tick = gpu_tick.load(std::memory_order_acquire);
+                counter = instance.GetDevice().getSemaphoreCounterValueKHR(*semaphore);
+                if (counter < this_tick) {
+                    return;
+                }
+            } while (!gpu_tick.compare_exchange_weak(this_tick, counter, std::memory_order_release,
+                                                     std::memory_order_relaxed));
+        } catch (const vk::SystemError& err) {
+            Lost("reading the semaphore", err.what());
+        }
+    }
+
+    void Wait(u64 tick) override {
+        if (IsFree(tick)) {
+            return;
+        }
+        Refresh();
+        if (IsFree(tick)) {
+            return;
+        }
+        const vk::SemaphoreWaitInfoKHR wait_info = {
+            .semaphoreCount = 1,
+            .pSemaphores = &semaphore.get(),
+            .pValues = &tick,
+        };
+        // A second at a time: a lost device is seen, not waited on for ever.
+        while (!YdStats::device_lost.load()) {
+            try {
+                if (instance.GetDevice().waitSemaphoresKHR(&wait_info, 1'000'000'000ull) ==
+                    vk::Result::eSuccess) {
+                    break;
+                }
+            } catch (const vk::SystemError& err) {
+                Lost("waiting", err.what());
+            }
+        }
+        if (YdStats::device_lost.load()) {
+            Free(tick);
+            return;
+        }
+        Refresh();
+    }
+
+    void SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait, vk::Semaphore signal,
+                    u64 signal_value) override {
+        if (!vulkan_intf || YdStats::device_lost.load()) {
+            Free(signal_value);
+            return;
+        }
+        cmdbuf.end();
+
+        const u32 num_signal_semaphores = signal ? 2U : 1U;
+        const std::array signal_values{signal_value, u64(0)};
+        const std::array signal_semaphores{semaphore.get(), signal};
+        const u32 num_wait_semaphores = wait ? 1U : 0U;
+        const std::array wait_values{u64(1)};
+        const std::array wait_semaphores{wait};
+        static constexpr std::array<vk::PipelineStageFlags, 2> wait_stage_masks = {
+            vk::PipelineStageFlagBits::eAllCommands,
+            vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        };
+        const vk::TimelineSemaphoreSubmitInfoKHR timeline_si = {
+            .waitSemaphoreValueCount = num_wait_semaphores,
+            .pWaitSemaphoreValues = wait_values.data(),
+            .signalSemaphoreValueCount = num_signal_semaphores,
+            .pSignalSemaphoreValues = signal_values.data(),
+        };
+        const vk::SubmitInfo submit_info = {
+            .pNext = &timeline_si,
+            .waitSemaphoreCount = num_wait_semaphores,
+            .pWaitSemaphores = wait_semaphores.data(),
+            .pWaitDstStageMask = wait_stage_masks.data(),
+            .commandBufferCount = 1u,
+            .pCommandBuffers = &cmdbuf,
+            .signalSemaphoreCount = num_signal_semaphores,
+            .pSignalSemaphores = signal_semaphores.data(),
+        };
+
+        if (vulkan_intf->lock_queue) {
+            vulkan_intf->lock_queue(vulkan_intf->handle);
+        }
+        bool lost = false;
+        std::string why;
+        try {
+            vk::Queue queue{vulkan_intf->queue};
+            queue.submit(submit_info);
+        } catch (const vk::SystemError& err) {
+            lost = true;
+            why = err.what();
+        }
+        if (vulkan_intf->unlock_queue) {
+            vulkan_intf->unlock_queue(vulkan_intf->handle);
+        }
+        if (lost) {
+            Lost("submitting", why.c_str());
+            Free(signal_value);
+        }
+    }
+
+private:
+    void Lost(const char* doing, const char* what) {
+        LOG_CRITICAL(Render_Vulkan, "Device lost while {}: {}", doing, what);
+        YdStats::device_lost = true;
+    }
+    /// What waits for this tick is let go (the device is gone: nothing will signal it).
+    void Free(u64 tick) {
+        u64 known = gpu_tick.load(std::memory_order_acquire);
+        while (known < tick && !gpu_tick.compare_exchange_weak(known, tick)) {
+        }
+    }
+
+    const Instance& instance;
+    vk::UniqueSemaphore semaphore;
+};
+
 // Factory function for scheduler to create LibRetro MasterSemaphore
 std::unique_ptr<MasterSemaphore> CreateLibRetroMasterSemaphore(const Instance& instance) {
+    if (instance.IsTimelineSemaphoreSupported() && !YD_FLAG("fence_semaphore")) {
+        LOG_WARNING(Render_Vulkan, "master semaphore: timeline");
+        return std::make_unique<MasterSemaphoreLibRetroTimeline>(instance);
+    }
+    LOG_WARNING(Render_Vulkan, "master semaphore: a fence a submission");
     return std::make_unique<MasterSemaphoreLibRetro>(instance);
 }
 
