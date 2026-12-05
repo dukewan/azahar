@@ -52,6 +52,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/memory.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/kernel/thread.h"
 #include "core/loader/loader.h"
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/fs/archive.h"
@@ -238,6 +239,34 @@ extern std::atomic<bool> youdian_skip_draw;
 // the frames it takes a picture of (see sw_rasterizer.cpp). A player never calls it.
 extern "C" RETRO_API void youdian_lab_draw(bool on) {
     SwRenderer::youdian_skip_draw.store(!on, std::memory_order_relaxed);
+}
+
+// The trophy lab's log filter (Citra's "Class:Level ..." string, e.g. "*:Warning Service.FS:Debug"),
+// to see what a game waits on while a script holds it at one spot. A player never calls it.
+extern "C" RETRO_API void youdian_lab_log_filter(const char* filter) {
+    Common::Log::Filter f(Common::Log::Level::Warning);
+    if (filter)
+        f.ParseFilterString(filter);
+    Common::Log::SetGlobalFilter(f);
+}
+
+// The trophy lab: every guest thread's state, what it waits on and where (pc, lr), to the log at
+// Warning — what a game held at one spot is waiting for. A player never calls it.
+extern "C" RETRO_API void youdian_lab_threads() {
+    auto& system = Core::System::GetInstance();
+    if (!system.KernelRunning())
+        return;
+    auto& kernel = system.Kernel();
+    for (u32 core = 0; core < system.GetNumCores(); ++core) {
+        for (const auto& t : kernel.GetThreadManager(core).GetThreadList()) {
+            std::string waits;
+            for (const auto& w : t->wait_objects)
+                waits += fmt::format(" {}:{}", w->GetTypeName(), w->GetName());
+            LOG_WARNING(Frontend, "thread {} core {} '{}' status {} prio {} pc {:08X} lr {:08X} arb {:08X} waits [{}]",
+                        t->thread_id, core, t->name, static_cast<int>(t->status), t->current_priority,
+                        t->context.GetProgramCounter(), t->context.GetLinkRegister(), t->wait_address, waits);
+        }
+    }
 }
 
 void retro_run() {

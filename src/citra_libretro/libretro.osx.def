@@ -26,3 +26,5 @@ _retro_get_region
 _retro_get_memory_data
 _retro_get_memory_size
 _youdian_lab_draw
+_youdian_lab_log_filter
+_youdian_lab_threads
