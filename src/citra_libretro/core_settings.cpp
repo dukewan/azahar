@@ -1191,7 +1191,7 @@ static void ParseStorageOptions(void) {
                 // (游典) The user folder is shared with 游典's Azahar core (saves, the emulated SD card):
                 // the shader caches are not — each core resets a cache the other made.
                 {
-                    const std::string own_shaders = target_dir + "shaders-rf" DIR_SEP;
+                    const std::string own_shaders = target_dir + "shaders-rf/";
                     FileUtil::CreateFullPath(own_shaders);
                     FileUtil::UpdateUserPath(FileUtil::UserPath::ShaderDir, own_shaders);
                 }
