@@ -103,6 +103,24 @@ void CheatEngine::LoadCheatFile(u64 title_id) {
     }
 }
 
+bool CheatEngine::ReloadCheatFile() {
+    u64 title_id;
+    {
+        std::unique_lock lock{cheats_list_mutex};
+        if (!loaded_title_id.has_value()) {
+            return false;
+        }
+        title_id = *loaded_title_id;
+    }
+    const std::string filepath = fmt::format(
+        "{}{:016X}.txt", FileUtil::GetUserPath(FileUtil::UserPath::CheatsDir), title_id);
+    auto gateway_cheats = GatewayCheat::LoadFile(filepath);
+    LOG_INFO(Core_Cheats, "Cheats file read again: {} ({} cheats)", filepath, gateway_cheats.size());
+    std::unique_lock lock{cheats_list_mutex};
+    cheats_list = std::move(gateway_cheats);
+    return true;
+}
+
 void CheatEngine::RunCallback([[maybe_unused]] std::uintptr_t user_data, s64 cycles_late) {
     {
         std::shared_lock lock{cheats_list_mutex};
