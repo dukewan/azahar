@@ -4,6 +4,7 @@
 
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -666,6 +667,10 @@ public:
     /// Gets a pointer to the memory region beginning at the specified physical address.
     u8* GetPhysicalPointer(PAddr address);
 
+    /// The same, or nullptr unless all [size] bytes from [address] lie in that one region (a texture read
+    /// past the end of VRAM or FCRAM would leave the backing memory). An unknown address is not logged.
+    u8* GetPhysicalPointer(PAddr address, std::size_t size);
+
     /// Returns a reference to the memory region beginning at the specified physical address
     MemoryRef GetPhysicalRef(PAddr address);
 
@@ -745,7 +750,7 @@ private:
             return backing_mem != nullptr;
         }
     };
-    PhysMemRegionInfo GetPhysMemRegionInfo(PAddr address);
+    PhysMemRegionInfo GetPhysMemRegionInfo(PAddr address, bool log_unknown = true);
 
     void MapPages(PageTable& page_table, u32 base, u32 size, MemoryRef memory, PageType type);
 
@@ -753,7 +758,13 @@ private:
     class Impl;
     std::unique_ptr<Impl> impl;
 
-    PhysMemRegionInfo phys_mem_region_info_cache{};
+    // The region the last lookup found, as an index into GetPhysMemRegionInfo's table (kNoPhysRegion: none).
+    // One atomic byte, not the region itself: the software renderer's worker threads look up texture
+    // addresses at once, and a cached {backing, start, end} read while another thread wrote it came out torn —
+    // the bounds of one region with the backing and start of another, a pointer gigabytes off (SIGSEGV in
+    // LookupTexelInTile with one texture unit in FCRAM and another at an address outside every region).
+    static constexpr u8 kNoPhysRegion = 0xFF;
+    std::atomic<u8> phys_mem_region_index{kNoPhysRegion};
 
     friend class boost::serialization::access;
     template <class Archive>

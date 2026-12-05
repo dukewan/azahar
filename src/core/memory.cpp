@@ -897,50 +897,36 @@ std::string MemorySystem::ReadCString(VAddr vaddr, std::size_t max_length) {
     return string;
 }
 
-MemorySystem::PhysMemRegionInfo MemorySystem::GetPhysMemRegionInfo(PAddr address) {
-    if (address >= phys_mem_region_info_cache.region_start &&
-        address < phys_mem_region_info_cache.region_end) {
-        return phys_mem_region_info_cache;
+MemorySystem::PhysMemRegionInfo MemorySystem::GetPhysMemRegionInfo(PAddr address,
+                                                                    bool log_unknown) {
+    const std::array<PhysMemRegionInfo, 4> regions = {{
+        {&impl->vram_mem, VRAM_PADDR, VRAM_SIZE},
+        {&impl->dsp_mem, DSP_RAM_PADDR, DSP_RAM_SIZE},
+        {&impl->fcram_mem, FCRAM_PADDR, FCRAM_N3DS_SIZE},
+        {&impl->n3ds_extra_ram_mem, N3DS_EXTRA_RAM_PADDR, N3DS_EXTRA_RAM_SIZE},
+    }};
+
+    // Called from several threads at once (the software renderer's workers): only the index is shared.
+    const u8 cached = phys_mem_region_index.load(std::memory_order_relaxed);
+    if (cached < regions.size() && address >= regions[cached].region_start &&
+        address < regions[cached].region_end) {
+        return regions[cached];
     }
 
-    constexpr std::array memory_areas = {
-        std::make_pair(VRAM_PADDR, VRAM_SIZE),
-        std::make_pair(DSP_RAM_PADDR, DSP_RAM_SIZE),
-        std::make_pair(FCRAM_PADDR, FCRAM_N3DS_SIZE),
-        std::make_pair(N3DS_EXTRA_RAM_PADDR, N3DS_EXTRA_RAM_SIZE),
-    };
-
-    const auto area = std::find_if(memory_areas.begin(), memory_areas.end(), [&](const auto& area) {
+    for (u8 i = 0; i < regions.size(); ++i) {
         // Note: the region end check is inclusive because the user can pass in an address that
         // represents an open right bound
-        return address >= area.first && address <= area.first + area.second;
-    });
+        if (address >= regions[i].region_start && address <= regions[i].region_end) {
+            phys_mem_region_index.store(i, std::memory_order_relaxed);
+            return regions[i];
+        }
+    }
 
-    if (area == memory_areas.end()) [[unlikely]] {
+    if (log_unknown) {
         LOG_ERROR(HW_Memory, "Unknown GetPhysMemRegionInfo @ {:#08X} at PC {:#08X}", address,
                   impl->GetPC());
-        phys_mem_region_info_cache = PhysMemRegionInfo();
-        return phys_mem_region_info_cache;
     }
-
-    switch (area->first) {
-    case VRAM_PADDR:
-        phys_mem_region_info_cache = {&impl->vram_mem, area->first, area->second};
-        break;
-    case DSP_RAM_PADDR:
-        phys_mem_region_info_cache = {&impl->dsp_mem, area->first, area->second};
-        break;
-    case FCRAM_PADDR:
-        phys_mem_region_info_cache = {&impl->fcram_mem, area->first, area->second};
-        break;
-    case N3DS_EXTRA_RAM_PADDR:
-        phys_mem_region_info_cache = {&impl->n3ds_extra_ram_mem, area->first, area->second};
-        break;
-    default:
-        UNREACHABLE();
-    }
-
-    return phys_mem_region_info_cache;
+    return PhysMemRegionInfo();
 }
 
 u8* MemorySystem::GetPhysicalPointer(PAddr address) {
@@ -952,6 +938,17 @@ u8* MemorySystem::GetPhysicalPointer(PAddr address) {
 
     u32 offset_into_region = address - target_mem.region_start;
     return target_mem.backing_mem->get()->GetPtr() + offset_into_region;
+}
+
+u8* MemorySystem::GetPhysicalPointer(PAddr address, std::size_t size) {
+    // Not logged: the software renderer asks for every texel, a bad address would flood the log.
+    const auto target_mem = GetPhysMemRegionInfo(address, false);
+
+    if (!target_mem.valid() || size > target_mem.region_end - address) [[unlikely]] {
+        return nullptr;
+    }
+
+    return target_mem.backing_mem->get()->GetPtr() + (address - target_mem.region_start);
 }
 
 MemoryRef MemorySystem::GetPhysicalRef(PAddr address) {

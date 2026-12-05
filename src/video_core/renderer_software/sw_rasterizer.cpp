@@ -565,11 +565,18 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
             t = texture.config.height - 1 -
                 GetWrappedTexCoord(texture.config.wrap_t, t, texture.config.height);
 
-            const u8* texture_data = memory.GetPhysicalPointer(texture_address);
             const auto info = TextureInfo::FromPicaRegister(texture.config, texture.format);
-
-            // TODO: Apply the min and mag filters to the texture
-            texture_color[i] = LookupTexture(texture_data, s, t, info);
+            // The whole texture (one face of a cube) inside one memory region, or no texture: a game's
+            // unit left pointing past the end of VRAM (马里奥与路易吉RPG1 DX, 0x1868D780) read outside the
+            // backing memory. Drawn black, as an unset address is above.
+            const u8* texture_data = memory.GetPhysicalPointer(
+                texture_address, static_cast<std::size_t>(info.stride) * (info.height / 8));
+            if (!texture_data) [[unlikely]] {
+                texture_color[i] = {0, 0, 0, 255};
+            } else {
+                // TODO: Apply the min and mag filters to the texture
+                texture_color[i] = LookupTexture(texture_data, s, t, info);
+            }
         }
 
         if (i == 0 && (texture.config.type == TexturingRegs::TextureConfig::Shadow2D ||
