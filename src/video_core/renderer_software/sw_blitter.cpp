@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <array>
+#include <utility>
 #include "common/alignment.h"
 #include "common/color.h"
 #include "common/trace_markers.h"
@@ -55,6 +57,33 @@ void SwBlitter::TextureCopy(const Pica::DisplayTransferConfig& config) {
     const u8* src_pointer = memory.GetPhysicalPointer(src_addr);
     u8* dst_pointer = memory.GetPhysicalPointer(dst_addr);
 
+    // (游典) How much memory there is from an address to the end of the region it is in: a copy a game
+    // asks for that runs past it stops there. It ran on into whatever lay behind the region, which
+    // with this fork's memory is a page that can't be touched: the process ended in memcpy on the
+    // decoder thread (The Binding of Isaac: Rebirth, twice in five minutes on a Retroid Pocket Nova).
+    const auto room_from = [](PAddr addr) -> u32 {
+        static constexpr std::array<std::pair<PAddr, PAddr>, 5> regions{{
+            {Memory::VRAM_PADDR, Memory::VRAM_PADDR_END},
+            {Memory::N3DS_EXTRA_RAM_PADDR, Memory::N3DS_EXTRA_RAM_PADDR_END},
+            {Memory::DSP_RAM_PADDR, Memory::DSP_RAM_PADDR_END},
+            {Memory::FCRAM_PADDR, Memory::FCRAM_PADDR_END},
+            {Memory::FCRAM_PADDR_END, Memory::FCRAM_N3DS_PADDR_END},
+        }};
+        for (const auto& [begin, end] : regions) {
+            if (addr >= begin && addr < end) {
+                return end - addr;
+            }
+        }
+        return 0;
+    };
+    u32 src_room = room_from(src_addr);
+    u32 dst_room = room_from(dst_addr);
+    if (src_room == 0 || dst_room == 0) {
+        LOG_ERROR(HW_GPU, "texture copy {:#010X} -> {:#010X}: not in a memory region, left out",
+                  src_addr, dst_addr);
+        return;
+    }
+
     u32 remaining_size = Common::AlignDown(config.texture_copy.size, 16);
     if (remaining_size == 0) {
         LOG_CRITICAL(HW_GPU, "zero size. Real hardware freezes on this.");
@@ -88,8 +117,9 @@ void SwBlitter::TextureCopy(const Pica::DisplayTransferConfig& config) {
     // of the page that came with the command and not the page as it is by now
     if ((Common::TraceMarkers::Experiments3() & Common::TraceMarkers::UnheldCommandRanges) == 0) {
         const u32 rows = remaining_size / input_width;
-        const u32 extent =
-            rows != 0 ? (rows - 1) * (input_width + input_gap) + input_width : remaining_size;
+        const u32 extent = std::min(
+            src_room,
+            rows != 0 ? (rows - 1) * (input_width + input_gap) + input_width : remaining_size);
         memory.NoteGpuReference(src_addr, extent);
         if (const u8* const given = memory.GpuRead(src_addr, extent)) {
             src_pointer = given;
@@ -110,8 +140,15 @@ void SwBlitter::TextureCopy(const Pica::DisplayTransferConfig& config) {
     u32 remaining_output = output_width;
     while (remaining_size > 0) {
         u32 copy_size = std::min({remaining_input, remaining_output, remaining_size});
+        if (copy_size > src_room || copy_size > dst_room) {
+            LOG_ERROR(HW_GPU, "texture copy {:#010X} -> {:#010X} runs past its memory region: "
+                              "{} bytes left out", src_addr, dst_addr, remaining_size);
+            break;
+        }
 
         std::memcpy(dst_pointer, src_pointer, copy_size);
+        src_room -= copy_size;
+        dst_room -= copy_size;
         src_pointer += copy_size;
         dst_pointer += copy_size;
 
@@ -122,10 +159,12 @@ void SwBlitter::TextureCopy(const Pica::DisplayTransferConfig& config) {
         if (remaining_input == 0) {
             remaining_input = input_width;
             src_pointer += input_gap;
+            src_room -= std::min(src_room, input_gap);
         }
         if (remaining_output == 0) {
             remaining_output = output_width;
             dst_pointer += output_gap;
+            dst_room -= std::min(dst_room, output_gap);
         }
     }
 }

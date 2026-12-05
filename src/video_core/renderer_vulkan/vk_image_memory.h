@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -76,6 +77,8 @@ private:
     void Work();
 
     const Instance& instance;
+
+    std::atomic<VkDevice> made_on{};
     u32 memory_type{};
     bool usable{};
 

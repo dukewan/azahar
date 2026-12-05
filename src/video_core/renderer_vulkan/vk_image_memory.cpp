@@ -53,7 +53,14 @@ ImageMemory::~ImageMemory() {
         wake.notify_all();
         worker.join();
     }
-    const VkDevice device = instance.GetDevice();
+    // (游典) The device the blocks were made on. Instance::GetDevice is virtual and this runs in
+    // Instance's own destructor: under libretro, where the device is the frontend's and a class
+    // derived from Instance answers for it, the call came back with no device and every exit from
+    // a game ended in vkFreeMemory (fault at 0x8 on the thread leaving the game).
+    const VkDevice device = made_on.load();
+    if (!device) {
+        return;
+    }
     for (const VkDeviceMemory memory : retired) {
         VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(device, memory, nullptr);
     }
@@ -70,6 +77,7 @@ ImageMemory::~ImageMemory() {
 
 bool ImageMemory::MakeBlock(Block& block, const char* how) {
     const VkDevice device = instance.GetDevice();
+    made_on = device;
     const auto start = std::chrono::steady_clock::now();
     const VkMemoryAllocateInfo memory_info = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -97,7 +105,8 @@ bool ImageMemory::MakeBlock(Block& block, const char* how) {
 
 void ImageMemory::FreeBlock(const Block& block) {
     vmaDestroyVirtualBlock(block.book);
-    VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(instance.GetDevice(), block.memory, nullptr);
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkFreeMemory(made_on.load() ? made_on.load() : VkDevice{instance.GetDevice()},
+                                               block.memory, nullptr);
 }
 
 void ImageMemory::Work() {
