@@ -1188,6 +1188,13 @@ static void ParseStorageOptions(void) {
                           target_dir);
             } else {
                 FileUtil::SetUserPath(target_dir);
+                // (游典) The user folder is shared with 游典's Azahar core (saves, the emulated SD card):
+                // the shader caches are not — each core resets a cache the other made.
+                {
+                    const std::string own_shaders = target_dir + "shaders-rf" DIR_SEP;
+                    FileUtil::CreateFullPath(own_shaders);
+                    FileUtil::UpdateUserPath(FileUtil::UserPath::ShaderDir, own_shaders);
+                }
                 const auto& target_dir_result = FileUtil::GetUserPath(FileUtil::UserPath::UserDir);
                 LOG_INFO(Frontend, "User dir set to \"{}\".", target_dir_result);
             }
@@ -1247,6 +1254,9 @@ void ParseCoreOptions(void) {
     // Override default values that aren't user-selectable and aren't correct for the core
     Settings::values.enable_audio_stretching = false;
     Settings::values.frame_limit = 0;
+    // (游典) Sound by the game's own clock, as much as its frames hold: the frontend paces the core by it.
+    // By real time (this fork's default for its app) a game ran as fast as the host could.
+    Settings::values.enable_realtime_audio = false;
 #if defined(USING_GLES)
     Settings::values.use_gles = true;
 #else

@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 #include <chrono>
+#include <mutex>
 #include <utility>
 #include "libretro_vulkan.h"
 
@@ -122,6 +123,9 @@ public:
     /// Queues the provided frame for presentation.
     void Present(Frame* frame);
 
+    /// (游典) Hands the frame Present kept to the frontend; called by the thread in retro_run.
+    bool DeliverPending();
+
     /// Same, for the image of a given VBlank. The frontend paces frames here.
     void Present(Frame* frame, [[maybe_unused]] u64 vblank) {
         Present(frame);
@@ -208,6 +212,8 @@ private:
     vk::RenderPass present_renderpass{};
     vk::CommandPool command_pool{};
     std::vector<Frame> frame_pool;
+    std::mutex pending_mutex;
+    Frame* pending_frame{};
     u32 current_frame_index{0};
 
     // Current output dimensions
@@ -221,5 +227,10 @@ private:
     // during pause
     retro_vulkan_image persistent_libretro_image{};
 };
+
+/// (游典) See PresentWindow::DeliverPending
+bool DeliverPendingLibRetroFrame();
+class PresentWindow;
+void RegisterLibRetroWindow(PresentWindow* window, bool on);
 
 } // namespace Vulkan

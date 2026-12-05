@@ -453,6 +453,7 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
 
     // Create render pass for LibRetro output
     present_renderpass = CreateRenderpass();
+    RegisterLibRetroWindow(this, true);
 
     // Start with initial dimensions from layout
     const auto& layout = emu_window.GetFramebufferLayout();
@@ -482,6 +483,7 @@ PresentWindow::~PresentWindow() {
     if (command_pool) {
         device.destroyCommandPool(command_pool);
     }
+    RegisterLibRetroWindow(this, false);
     if (present_renderpass) {
         device.destroyRenderPass(present_renderpass);
     }
@@ -800,6 +802,27 @@ void PresentWindow::Present(Frame* frame) {
         }
     }
 
+    // (游典) This fork composes the picture on a thread of its own (the GPU decoder's): the frame is
+    // kept here and handed to the frontend by the thread that is in retro_run (DeliverPending),
+    // where the frontend's video callback has its OpenGL ES context. A frame not yet taken when the
+    // next is ready gives way to it.
+    {
+        std::scoped_lock lock{pending_mutex};
+        pending_frame = frame;
+    }
+}
+
+bool PresentWindow::DeliverPending() {
+    Frame* frame;
+    {
+        std::scoped_lock lock{pending_mutex};
+        frame = pending_frame;
+        pending_frame = nullptr;
+    }
+    if (!frame || !vulkan_intf) {
+        return false;
+    }
+
     // CRITICAL: Use persistent struct to avoid stack lifetime issues!
     // RetroArch may cache this pointer for frame duping during pause
     persistent_libretro_image.image_view = static_cast<VkImageView>(frame->image_view);
@@ -817,6 +840,19 @@ void PresentWindow::Present(Frame* frame) {
     // current_frame_index = (current_frame_index + 1) % frame_pool.size();
 
     LOG_TRACE(Render_Vulkan, "Frame presented to LibRetro: {}x{}", frame->width, frame->height);
+    return true;
+}
+
+static PresentWindow* youdian_window = nullptr;
+bool DeliverPendingLibRetroFrame() {
+    return youdian_window && youdian_window->DeliverPending();
+}
+void RegisterLibRetroWindow(PresentWindow* window, bool on) {
+    if (on) {
+        youdian_window = window;
+    } else if (youdian_window == window) {
+        youdian_window = nullptr;
+    }
 }
 
 void PresentWindow::WaitPresent() {

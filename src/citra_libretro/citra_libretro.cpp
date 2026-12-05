@@ -345,6 +345,10 @@ void retro_run() {
             return;
         }
         auto result = Core::System::GetInstance().RunLoop();
+#ifdef ENABLE_VULKAN
+        // A Vulkan frame composed on the renderer's own thread is handed over here
+        Vulkan::DeliverPendingLibRetroFrame();
+#endif
 
         if (result != Core::System::ResultStatus::Success) {
             std::string errorContent = Core::System::GetInstance().GetStatusDetails();
