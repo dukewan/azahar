@@ -83,3 +83,16 @@ code_manifest.json extended (GB2312 rows A1–A9 and B0–F7, Big5 A440–C67E, 
 - `src/citra_libretro/core_settings.cpp` — `citra_small_screen_position`: where the small screen goes in the
   Large Screen layout (Azahar's own setting, not offered to libretro before) — 游典's 双屏排列 › 小屏位置
   (QQ群: the small screen too low; 「左右布局，主屏大副屏小」).
+
+## Azahar RF (branch `youdian-rf`, 2026-12-04)
+
+This branch is rfandango/azahar-rf (`experimental`, GPL-3.0, an experimental fork of Azahar for Adreno
+GPUs) with 游典's libretro changes merged in, built as 游典's second 3DS core (`azaharrf`, offered on
+Snapdragon handhelds only). Its renderer and recompiler are the fork's own; on top, for libretro:
+the window answers what the fork's renderer asks of an app's window; no native-code runner (an
+Android app's program); sound by the game's clock; a frame composed on the fork's decoder thread is
+handed over on the thread in retro_run; a run ends with the last frame again after two VBlanks
+without a new image; shader caches in `shaders-rf`; a texture copy stops at the end of its memory
+region; image memory freed on the device it was made on; the cheat file read again at
+retro_cheat_reset (`.live` says so). dynarmic: github.com/dukewan/dynarmic branch `youdian-rf`
+(rfandango's plus the coprocessor no-op).
