@@ -335,7 +335,18 @@ void retro_run() {
     }
     const auto run_started = std::chrono::steady_clock::now();
     static int runs_without_frame = 0;
+    // (游典) This fork shows an image only when the game has made one (a 30 fps game: every other
+    // VBlank; a still screen: none): a run that has gone on for more than two VBlanks of the game's
+    // time without one ends with the last frame again, so the frontend keeps getting sound and input
+    // turns, and a still screen isn't taken for a game that stopped.
+    const s64 ticks_started = Core::System::GetInstance().CoreTiming().GetGlobalTicks();
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
+        if (Core::System::GetInstance().CoreTiming().GetGlobalTicks() - ticks_started >
+            static_cast<s64>(VideoCore::FRAME_TICKS * 22 / 10)) {
+            runs_without_frame = 0;
+            LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
+            return;
+        }
         if (std::chrono::steady_clock::now() - run_started > std::chrono::seconds(4)) {
             if (++runs_without_frame >= 5) {
                 emu_instance->game_crashed = true;
