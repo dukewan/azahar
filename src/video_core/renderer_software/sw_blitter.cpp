@@ -116,13 +116,19 @@ void SwBlitter::TextureCopy(const Pica::DisplayTransferConfig& config) {
     // What is read, as the decoder is given it: where the game keeps writing a page, the copy
     // of the page that came with the command and not the page as it is by now
     if ((Common::TraceMarkers::Experiments3() & Common::TraceMarkers::UnheldCommandRanges) == 0) {
+        // (游典) Every byte the loop below reads: the whole rows and the part of a row after them.
+        // The part was left out, and a copy taken of only the whole rows was read past its end
+        // (The Binding of Isaac: Rebirth on the Thor, memcpy SEGV on the decoder thread, 12-06).
         const u32 rows = remaining_size / input_width;
-        const u32 extent = std::min(
-            src_room,
-            rows != 0 ? (rows - 1) * (input_width + input_gap) + input_width : remaining_size);
+        const u32 tail = remaining_size % input_width;
+        const u64 span = tail != 0 ? u64{rows} * (input_width + input_gap) + tail
+                                   : u64{rows} * (input_width + input_gap) - input_gap;
+        const u32 extent = static_cast<u32>(std::min<u64>(src_room, span));
         memory.NoteGpuReference(src_addr, extent);
         if (const u8* const given = memory.GpuRead(src_addr, extent)) {
             src_pointer = given;
+            // What was handed over is that long and no longer: the loop stops at its end.
+            src_room = extent;
         }
     }
 
