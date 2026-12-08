@@ -1575,7 +1575,7 @@ Module::Module(Core::System& system) : system(system) {
 
     using Kernel::MemoryPermission;
     shared_font_mem = system.Kernel()
-                          .CreateSharedMemory(nullptr, 0x332000, // 3272 KB
+                          .CreateSharedMemory(nullptr, 0x500000, // 5 MB: 游典's font holds Chinese too (the console's is 3272 KB)
                                               MemoryPermission::ReadWrite, MemoryPermission::Read,
                                               0, Kernel::MemoryRegion::SYSTEM, "APT:SharedFont")
                           .Unwrap();

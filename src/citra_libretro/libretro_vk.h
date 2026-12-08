@@ -16,6 +16,9 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
+#include <chrono>
+#include <mutex>
+#include <utility>
 #include "libretro_vulkan.h"
 
 VK_DEFINE_HANDLE(VmaAllocation)
@@ -120,6 +123,9 @@ public:
     /// Queues the provided frame for presentation.
     void Present(Frame* frame);
 
+    /// (游典) Hands the frame Present kept to the frontend; called by the thread in retro_run.
+    bool DeliverPending();
+
     /// Same, for the image of a given VBlank. The frontend paces frames here.
     void Present(Frame* frame, [[maybe_unused]] u64 vblank) {
         Present(frame);
@@ -156,6 +162,18 @@ public:
     }
     GpuSpanMeter::Sum TakeCopyTime() noexcept {
         return {};
+    }
+    // (游典) What the renderer asks of the app's window since: the frontend shows and paces the frames here.
+    std::chrono::nanoseconds RefreshPeriod() const {
+        return std::chrono::nanoseconds{16'666'667};
+    }
+    void SetImagePeriod([[maybe_unused]] double nanoseconds) {}
+    void SetNativeScale([[maybe_unused]] float scale) {}
+    bool IsOutputReduced() const noexcept {
+        return false;
+    }
+    std::pair<u32, std::chrono::nanoseconds> TakeLateImages() {
+        return {0, std::chrono::nanoseconds{0}};
     }
 
     vk::Format GetSurfaceFormat() const noexcept {
@@ -194,6 +212,8 @@ private:
     vk::RenderPass present_renderpass{};
     vk::CommandPool command_pool{};
     std::vector<Frame> frame_pool;
+    std::mutex pending_mutex;
+    Frame* pending_frame{};
     u32 current_frame_index{0};
 
     // Current output dimensions
@@ -207,5 +227,10 @@ private:
     // during pause
     retro_vulkan_image persistent_libretro_image{};
 };
+
+/// (游典) See PresentWindow::DeliverPending
+bool DeliverPendingLibRetroFrame();
+class PresentWindow;
+void RegisterLibRetroWindow(PresentWindow* window, bool on);
 
 } // namespace Vulkan

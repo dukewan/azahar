@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "common/yd_stats.h"
 #include <boost/hana/string.hpp>
 
 #include "citra_libretro/core_settings.h"
@@ -73,6 +74,7 @@ static constexpr const char* swap_screen = citra_setting(BaseKeys::swap_screen);
 static constexpr const char* swap_screen_mode = citra_setting(BaseKeys::swap_screen_mode);
 static constexpr const char* large_screen_proportion =
     citra_setting(BaseKeys::large_screen_proportion);
+static constexpr const char* small_screen_position = citra_setting(BaseKeys::small_screen_position);
 static constexpr const char* render_3d = citra_setting(BaseKeys::render_3d);
 static constexpr const char* factor_3d = citra_setting(BaseKeys::factor_3d);
 } // namespace layout
@@ -566,6 +568,26 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { nullptr, nullptr }
         },
         "Toggle"
+    },
+    {
+        config::layout::small_screen_position,
+        "Small Screen Position",
+        "Small Screen Position",
+        "Where the small screen goes in the Large Screen layout.",
+        nullptr,
+        config::category::layout,
+        {
+            { "bottom_right", "Bottom Right" },
+            { "middle_right", "Middle Right" },
+            { "top_right", "Top Right" },
+            { "bottom_left", "Bottom Left" },
+            { "middle_left", "Middle Left" },
+            { "top_left", "Top Left" },
+            { "above_large", "Above Large" },
+            { "below_large", "Below Large" },
+            { nullptr, nullptr }
+        },
+        "bottom_right"
     },
     {
         config::layout::large_screen_proportion,
@@ -1121,6 +1143,19 @@ static void ParseLayoutOptions(void) {
     LibRetro::settings.swap_screen_mode =
         LibRetro::FetchVariable(config::layout::swap_screen_mode, "Toggle");
 
+    // 游典: where the small screen goes (Azahar's own setting, not offered to libretro before).
+    const auto small = LibRetro::FetchVariable(config::layout::small_screen_position, "bottom_right");
+    using P = Settings::SmallScreenPosition;
+    Settings::values.small_screen_position =
+        small == "middle_right"  ? P::MiddleRight
+        : small == "top_right"   ? P::TopRight
+        : small == "bottom_left" ? P::BottomLeft
+        : small == "middle_left" ? P::MiddleLeft
+        : small == "top_left"    ? P::TopLeft
+        : small == "above_large" ? P::AboveLarge
+        : small == "below_large" ? P::BelowLarge
+                                 : P::BottomRight;
+
     auto large_screen_proportion =
         LibRetro::FetchVariable(config::layout::large_screen_proportion, "4.00");
     Settings::values.large_screen_proportion = std::stof(large_screen_proportion);
@@ -1153,6 +1188,13 @@ static void ParseStorageOptions(void) {
                           target_dir);
             } else {
                 FileUtil::SetUserPath(target_dir);
+                // (游典) The user folder is shared with 游典's Azahar core (saves, the emulated SD card):
+                // the shader caches are not — each core resets a cache the other made.
+                {
+                    const std::string own_shaders = target_dir + "shaders-rf/";
+                    FileUtil::CreateFullPath(own_shaders);
+                    FileUtil::UpdateUserPath(FileUtil::UserPath::ShaderDir, own_shaders);
+                }
                 const auto& target_dir_result = FileUtil::GetUserPath(FileUtil::UserPath::UserDir);
                 LOG_INFO(Frontend, "User dir set to \"{}\".", target_dir_result);
             }
@@ -1212,12 +1254,19 @@ void ParseCoreOptions(void) {
     // Override default values that aren't user-selectable and aren't correct for the core
     Settings::values.enable_audio_stretching = false;
     Settings::values.frame_limit = 0;
+    // (游典) Sound by the game's own clock, as much as its frames hold: the frontend paces the core by it.
+    // By real time (this fork's default for its app) a game ran as fast as the host could.
+    Settings::values.enable_realtime_audio = false;
 #if defined(USING_GLES)
     Settings::values.use_gles = true;
 #else
     Settings::values.use_gles = false;
 #endif
     Settings::values.filter_mode = false;
+    // Vulkan pipelines are built on worker threads while the game goes on (what isn't ready yet isn't
+    // drawn that frame): built in the frame that first needs them, a new scene stood still for
+    // seconds (Luigi's Mansion 2: one frame of 26 s on an Adreno 740).
+    Settings::values.async_shader_compilation = !YD_FLAG("sync_pipelines");
 
     ParseCpuOptions();
     ParseSystemOptions();

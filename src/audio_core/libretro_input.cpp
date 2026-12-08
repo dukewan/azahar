@@ -229,12 +229,21 @@ void LibRetroInput::PollMicrophone() {
     // without an explicit barrier.
     std::atomic_thread_fence(std::memory_order_acquire);
 
-    int samples_read = impl->mic_interface->read_mic(impl->mic_handle, impl->read_buffer.data(),
-                                                     static_cast<size_t>(impl->read_buffer.size()));
-
-    if (samples_read > 0) {
-        impl->sample_buffer.Push(
-            std::span<const s16>(impl->read_buffer.data(), static_cast<size_t>(samples_read)));
+    // 游典: everything that's come since the last frame, a piece at a time. One 128-sample read a
+    // frame took 7,680 of the 48,000 samples a second, so a game listening (任天狗狗's names and tricks)
+    // heard a fraction of what was said. A frontend whose read blocks (RetroArch's) returns less than
+    // asked once it's empty, which ends the loop; 16 pieces cover a frame at 48 kHz down to 25 fps.
+    for (int piece = 0; piece < 16; piece++) {
+        int samples_read = impl->mic_interface->read_mic(
+            impl->mic_handle, impl->read_buffer.data(),
+            static_cast<size_t>(impl->read_buffer.size()));
+        if (samples_read > 0) {
+            impl->sample_buffer.Push(
+                std::span<const s16>(impl->read_buffer.data(), static_cast<size_t>(samples_read)));
+        }
+        if (samples_read < static_cast<int>(impl->read_buffer.size())) {
+            break;
+        }
     }
 }
 

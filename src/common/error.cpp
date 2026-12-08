@@ -34,19 +34,17 @@ std::string NativeErrorToString(int e) {
     return ret;
 #else
     char err_str[255];
-#if defined(__GLIBC__) && (_GNU_SOURCE || (_POSIX_C_SOURCE < 200112L && _XOPEN_SOURCE < 600)) ||   \
-    (defined(ANDROID) && !defined(HAVE_LIBRETRO))
-    // Thread safe (GNU-specific)
-    const char* str = strerror_r(e, err_str, sizeof(err_str));
-    return std::string(str);
-#else
-    // Thread safe (XSI-compliant)
-    int second_err = strerror_r(e, err_str, sizeof(err_str));
-    if (second_err != 0) {
-        return "(strerror_r failed to format error)";
-    }
-    return std::string(err_str);
-#endif // GLIBC etc.
+    // Either strerror_r (GNU's returns the text, XSI's a status): which one a libc gives depends on
+    // its version and the API level built for, so both are taken.
+    struct Pick {
+        static const char* Text(int status, const char* buffer) {
+            return status == 0 ? buffer : "(strerror_r failed to format error)";
+        }
+        static const char* Text(const char* text, const char*) {
+            return text;
+        }
+    };
+    return std::string(Pick::Text(strerror_r(e, err_str, sizeof(err_str)), err_str));
 #endif // _WIN32
 }
 

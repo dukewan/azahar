@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <cstring>
 // Copyright 2015-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
@@ -11,6 +13,7 @@
 #include "core/file_sys/archive_extsavedata.h"
 #include "core/file_sys/errors.h"
 #include "core/file_sys/file_backend.h"
+#include "core/hle/applets/mii_selector.h"
 #include "core/hle/kernel/shared_page.h"
 #include "core/hle/service/mcu/mcu_rtc.h"
 #include "core/hle/service/ptm/ptm.h"
@@ -267,6 +270,100 @@ static GameCoin ReadGameCoinData() {
     return gamecoin_data;
 }
 
+// 游典: the console's Mii database (CFL_DB.dat in the shared extdata 0xF000000B) with a personal Mii.
+// On a 3DS one is made in Mii Maker before any game; here there was none, and a game that wants the
+// player's own Mii stopped on 「没有找到 Mii … 请按下 HOME 键返回」 (Super Mario Maker for 3DS) — the
+// Azahar app's own users meet it too. The standard Mii Azahar's Mii selector already returns goes in
+// the first slot (the personal Mii's), favourited as a personal Mii always is, the file's CRC16
+// (XMODEM: poly 0x1021, init 0) of its first 0xC81E bytes at 0xC81E made again. A database with a
+// personal Mii already is left alone; a missing one is made as a game would make it, empty but for that.
+static void EnsurePersonalMii() {
+    constexpr std::size_t file_size = 0x4BD20;
+    constexpr std::size_t crc_at = 0xC81E;
+    constexpr std::size_t slot0 = 0x8;
+    const std::string& nand_directory = FileUtil::GetUserPath(FileUtil::UserPath::NANDDir);
+    FileSys::ArchiveFactory_ExtSaveData factory(nand_directory, FileSys::ExtSaveDataType::Shared);
+    auto archive_result = factory.Open(FileSys::Path(ptm_shared_extdata_id), 0);
+    if (!archive_result.Succeeded()) {
+        return;
+    }
+    auto archive = std::move(archive_result).Unwrap();
+    const FileSys::Path path("/CFL_DB.dat");
+
+    std::vector<u8> db(file_size, 0);
+    bool exists = false;
+    {
+        FileSys::Mode read_mode{};
+        read_mode.read_flag.Assign(1);
+        auto file_result = archive->OpenFile(path, read_mode);
+        if (file_result.Succeeded()) {
+            auto file = std::move(file_result).Unwrap();
+            if (file->GetSize() != file_size) {
+                return; // not one this knows
+            }
+            file->Read(0, file_size, db.data());
+            file->Close();
+            exists = true;
+        }
+    }
+    if (exists) {
+        if (std::memcmp(db.data(), "CFOG", 4) != 0) {
+            return;
+        }
+        if (std::any_of(db.begin() + slot0, db.begin() + slot0 + sizeof(Mii::MiiData),
+                        [](u8 b) { return b != 0; })) {
+            return; // a personal Mii already
+        }
+    } else {
+        // As CFL makes it empty: the Mii table, the hidden Miis' list (3000 empty nodes), CFRA.
+        const u8 cfog[] = {'C', 'F', 'O', 'G', 0x00, 0x01, 0x00, 0x00};
+        std::memcpy(db.data(), cfog, sizeof(cfog));
+        const u8 cfhe[] = {'C', 'F', 'H', 'E', 0xFF, 0xFF, 0xFF, 0xFF};
+        std::memcpy(db.data() + 0x23F8, cfhe, sizeof(cfhe));
+        for (std::size_t i = 0; i < 3000; ++i) {
+            const std::size_t node = 0x2400 + i * 0xE;
+            db[node + 10] = 0xFF;
+            db[node + 11] = 0x7F;
+            db[node + 12] = 0xFF;
+            db[node + 13] = 0x7F;
+        }
+        const u8 cfra[] = {'C', 'F', 'R', 'A'};
+        std::memcpy(db.data() + 0xC820, cfra, sizeof(cfra));
+        db[0xE4BE] = 'O';
+        db[0xE4BF] = 'S';
+        if (archive->CreateFile(path, file_size).IsError()) {
+            return;
+        }
+    }
+
+    Mii::MiiData mii = HLE::Applets::MiiSelector::GetStandardMiiResult().selected_mii_data;
+    mii.mii_pos.raw = 0x00; // page 0, slot 0
+    mii.mii_details.favorite.Assign(1);
+    mii.mii_name = {u'P', u'l', u'a', u'y', u'e', u'r', 0, 0, 0, 0};
+    std::memcpy(db.data() + slot0, &mii, sizeof(mii));
+
+    u16 crc = 0;
+    for (std::size_t i = 0; i < crc_at; ++i) {
+        crc ^= static_cast<u16>(db[i]) << 8;
+        for (int bit = 0; bit < 8; ++bit) {
+            crc = (crc & 0x8000) ? static_cast<u16>((crc << 1) ^ 0x1021) : static_cast<u16>(crc << 1);
+        }
+    }
+    db[crc_at] = static_cast<u8>(crc >> 8);
+    db[crc_at + 1] = static_cast<u8>(crc & 0xFF);
+
+    FileSys::Mode write_mode{};
+    write_mode.write_flag.Assign(1);
+    auto out_result = archive->OpenFile(path, write_mode);
+    if (!out_result.Succeeded()) {
+        return;
+    }
+    auto out = std::move(out_result).Unwrap();
+    out->Write(0, file_size, true, false, db.data());
+    out->Close();
+    LOG_WARNING(Service_PTM, "Mii database: a personal Mii put in ({})", exists ? "it had none" : "made");
+}
+
 Module::Module(Core::System& system_) : system(system_) {
     // Open the SharedExtSaveData archive 0xF000000B and create the gamecoin.dat file if it doesn't
     // exist
@@ -279,6 +376,7 @@ Module::Module(Core::System& system_) : system(system_) {
     if (archive_result.Code() == FileSys::ResultNotFormatted) {
         WriteGameCoinData(default_game_coin);
     }
+    EnsurePersonalMii();
 
     constexpr u64 update_nanoseconds =
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds(1)).count();

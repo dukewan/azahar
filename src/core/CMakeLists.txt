@@ -582,7 +582,9 @@ target_sources(citra_core PRIVATE
     arm/nce/nce_support.cpp
     arm/nce/nce_support.h
 )
-if (ANDROID AND "arm64" IN_LIST ARCHITECTURE)
+# (游典: not in the libretro core — the runner is a program the Android app carries, and posix_spawn
+# needs API 28.)
+if (ANDROID AND "arm64" IN_LIST ARCHITECTURE AND NOT ENABLE_LIBRETRO)
     target_compile_definitions(citra_core PRIVATE CITRA_NCE=1)
     target_sources(citra_core PRIVATE
         arm/nce/arm_nce.cpp
