@@ -94,6 +94,14 @@ public:
 
     void LoadBundle() override;
 
+    /**
+     * (游典) Chooses this game's built-in mods (FileSys::BundledMods::Begin, as LoadExec does it again
+     * at boot, with the same result) before the game is loaded, and returns the emulated display's
+     * multiplier they want (1: none): a libretro frontend reads the frame rate before the renderer,
+     * and so the game, exists.
+     */
+    u32 BundledModRefresh();
+
 private:
     /**
      * Loads .code section into memory for booting

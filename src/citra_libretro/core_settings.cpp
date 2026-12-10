@@ -48,6 +48,10 @@ namespace system {
 static constexpr const char* is_new_3ds = citra_setting(BaseKeys::is_new_3ds);
 static constexpr const char* region_value = citra_setting(BaseKeys::region_value);
 static constexpr const char* language_value = citra_setting(BaseKeys::language_value);
+// (游典) The built-in mods for the game (rfandango's 60/120 FPS mods, FileSys::BundledMods): their
+// folder names joined by '+' ("fps120", "fps60+freecam"); "" or "disabled": none. Free-form: the
+// values listed are those most games have.
+static constexpr const char* fps_mod = "citra_fps_mod";
 } // namespace system
 
 namespace audio {
@@ -260,6 +264,23 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { nullptr, nullptr }
         },
         "english"
+    },
+
+    {
+        config::system::fps_mod,
+        "Built-in Frame-Rate Mod",
+        "Frame-Rate Mod",
+        "A built-in 60 or 120 FPS mod (rfandango's), for the games and versions it is made for. "
+        "Its folder names joined by '+' are taken too (fps60+freecam). Restart required.",
+        nullptr,
+        config::category::system,
+        {
+            { config::disabled, "Disabled" },
+            { "fps60", "60 FPS" },
+            { "fps120", "120 FPS" },
+            { nullptr, nullptr }
+        },
+        config::disabled
     },
 
     // Audio Category
@@ -983,6 +1004,10 @@ static void ParseSystemOptions(void) {
 
     LibRetro::settings.language_value =
         GetLanguageValue(LibRetro::FetchVariable(config::system::language_value, "English"));
+
+    // (游典) Read at boot (FileSys::BundledMods::Begin), so a change takes effect at the next one
+    const auto fps_mod = LibRetro::FetchVariable(config::system::fps_mod, config::disabled);
+    Settings::values.fps_mod = fps_mod == config::disabled ? std::string{} : fps_mod;
 }
 
 static Settings::AudioEmulation GetAudioEmulation(const std::string& name) {

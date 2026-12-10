@@ -52,7 +52,9 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/memory.h"
 #include "core/hle/kernel/process.h"
+#include "core/file_sys/bundled_mods.h"
 #include "core/loader/loader.h"
+#include "core/loader/ncch.h"
 #include "core/hle/service/am/am.h"
 #include "core/hle/service/fs/archive.h"
 #include <cctype>
@@ -257,6 +259,13 @@ void retro_run() {
         LibRetro::PollInput();
         LibRetro::UploadVideoFrame(nullptr, 0, 0, 0);
         return;
+    }
+
+    // (游典) A built-in mod's notice (left out: made for another version of the game, or its patch
+    // overlaps another chosen one; a save state's code left as it was), from the boot or a state load
+    if (const std::string notice = FileSys::BundledMods::TakeNotice(); !notice.empty()) {
+        LOG_WARNING(Frontend, "Built-in mods: {}", notice);
+        LibRetro::DisplayMessage(notice.c_str());
     }
 
     // Check to see if we actually have any config updates to process.
@@ -774,6 +783,36 @@ bool retro_load_game(const struct retro_game_info* info) {
             }
             return false;
         }
+        // (游典) The built-in mods (rfandango's 60/120 FPS mods: <system>/azaharrf-mods/<TITLEID>/
+        // <mod>/mod.ini + code.ips) chosen by citra_fps_mod, worked out here as the boot will (it
+        // does it again, alike): a 120 FPS one runs the emulated display at 120 Hz, which the
+        // frontend is told now — it reads retro_get_system_av_info right after this returns, and the
+        // game itself is loaded only at context_reset. With Vulkan each of the 120 images is shown
+        // (120 frames a second to the frontend, PresentWindow::RefreshPeriod 8.33 ms); with OpenGL
+        // every second one, at 60, as the GPU presents with no display period known.
+        {
+            std::string mods_root = LibRetro::GetSystemDir();
+            if (!mods_root.empty()) {
+                if (!mods_root.ends_with("/"))
+                    mods_root += "/";
+                mods_root += "azaharrf-mods/";
+            }
+            FileSys::BundledMods::SetRoot(mods_root);
+            u32 refresh = 1;
+            if (auto* ncch = dynamic_cast<Loader::AppLoader_NCCH*>(loader.get())) {
+                refresh = ncch->BundledModRefresh();
+            }
+            u32 shown = 1;
+#ifdef ENABLE_VULKAN
+            if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan) {
+                shown = refresh;
+            }
+            LibRetro::display_multiplier.store(shown, std::memory_order_relaxed);
+#endif
+            LOG_INFO(Frontend, "Built-in mods \"{}\" in {}: emulated display {} Hz, {} frames a second",
+                     Settings::values.fps_mod.GetValue(), mods_root, 60 * refresh, 60 * shown);
+        }
+
         // Stash the loader so System::Load can reuse it instead of re-opening
         Core::System::GetInstance().RegisterAppLoaderEarly(loader);
     }

@@ -420,6 +420,21 @@ ResultStatus AppLoader_NCCH::OpenUpdateNCCH() {
     return result;
 }
 
+u32 AppLoader_NCCH::BundledModRefresh() {
+    if (!is_loaded && base_ncch.Load() != ResultStatus::Success) {
+        return 1;
+    }
+    u64 program_id = 0;
+    if (ReadProgramId(program_id) != ResultStatus::Success) {
+        return 1;
+    }
+    // The header LoadExec gives Begin: the update's, where one is installed
+    const FileSys::NCCHContainer& header_ncch =
+        OpenUpdateNCCH() == ResultStatus::Success ? update_ncch : base_ncch;
+    FileSys::BundledMods::Begin(program_id, header_ncch.exheader_header);
+    return FileSys::BundledMods::RefreshMultiplier();
+}
+
 ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
     u64_le ncch_program_id;
 

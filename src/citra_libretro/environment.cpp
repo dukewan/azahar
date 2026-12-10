@@ -11,6 +11,9 @@
 #include "core_settings.h"
 #include "emu_window/libretro_window.h"
 #include "environment.h"
+#ifdef ENABLE_VULKAN
+#include "citra_libretro/libretro_vk.h"
+#endif
 
 #ifdef HAVE_LIBRETRO_VFS
 #include "streams/file_stream.h"
@@ -303,7 +306,12 @@ void retro_set_input_state(retro_input_state_t cb) {
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
+    // (游典) 120 while a 120 FPS built-in mod runs with Vulkan (set at retro_load_game)
+#ifdef ENABLE_VULKAN
+    info->timing.fps = 60.0 * LibRetro::display_multiplier.load(std::memory_order_relaxed);
+#else
     info->timing.fps = 60.0;
+#endif
     info->timing.sample_rate = AudioCore::native_sample_rate;
 
     // Compute geometry from current settings so the frontend allocates the

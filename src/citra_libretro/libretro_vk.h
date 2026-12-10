@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <utility>
@@ -24,6 +25,12 @@
 VK_DEFINE_HANDLE(VmaAllocation)
 
 namespace LibRetro {
+
+/// (游典) How many images the frontend shows for each of the 3DS's 60 a second: 2 while a built-in
+/// frame-rate mod runs the emulated display at 120 Hz (FileSys::BundledMods, refresh = 2) and the
+/// core told the frontend 120 frames a second (retro_get_system_av_info), else 1. Set at
+/// retro_load_game.
+inline std::atomic<u32> display_multiplier{1};
 
 extern void VulkanResetContext();
 
@@ -164,8 +171,11 @@ public:
         return {};
     }
     // (游典) What the renderer asks of the app's window since: the frontend shows and paces the frames here.
+    // At 120 (a 120 FPS built-in mod) every image of the emulated display is presented, one a
+    // retro_run; at 60 every second one (GPU::VBlankCallback's present_every).
     std::chrono::nanoseconds RefreshPeriod() const {
-        return std::chrono::nanoseconds{16'666'667};
+        return std::chrono::nanoseconds{
+            LibRetro::display_multiplier.load(std::memory_order_relaxed) >= 2 ? 8'333'333 : 16'666'667};
     }
     void SetImagePeriod([[maybe_unused]] double nanoseconds) {}
     void SetNativeScale([[maybe_unused]] float scale) {}
