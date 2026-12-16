@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <utility>
 #include <vector>
 #include "common/assert.h"
@@ -144,7 +145,7 @@ protected:
     KeyboardConfig config;
     KeyboardData data;
 
-    bool data_ready = false;
+    std::atomic<bool> data_ready{false}; // (游典: answered from another thread)
 };
 
 class DefaultKeyboard final : public SoftwareKeyboard {

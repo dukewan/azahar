@@ -27,6 +27,8 @@ endif()
 add_library(citra_libretro SHARED
         citra_libretro.cpp
         citra_libretro.h
+        youdian_swkbd.cpp
+        youdian_swkbd.h
         $<TARGET_OBJECTS:citra_libretro_common>)
 
 set_target_properties(citra_libretro PROPERTIES OUTPUT_NAME "azahar_libretro")

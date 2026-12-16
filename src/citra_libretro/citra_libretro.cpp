@@ -36,6 +36,7 @@
 #include "citra_libretro/core_settings.h"
 #include "citra_libretro/environment.h"
 #include "citra_libretro/input/input_factory.h"
+#include "citra_libretro/youdian_swkbd.h"
 
 #include "common/arch.h"
 #if CITRA_ARCH(x86_64)
@@ -95,6 +96,7 @@ void retro_init() {
 
     // Setup default, stub handlers for HLE applets
     Frontend::RegisterDefaultApplets(Core::System::GetInstance());
+    YoudianKeyboard::Register(Core::System::GetInstance());
 
     // Register generic image interface
     Core::System::GetInstance().RegisterImageInterface(
