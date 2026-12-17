@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include "common/assert.h"
 #include "common/color.h"
@@ -30,49 +31,66 @@ static void ConvertYUVToRGB(const u8* input_Y, const u8* input_U, const u8* inpu
                             ImageTile output[], unsigned int width, unsigned int height,
                             const CoefficientSet& coefficients) {
 
+    // Eight pixels (one row of a tile) at a time, in steps the compiler turns into vector code: a
+    // game's film is converted here, every picture of it, on the emulation thread.
+    const s32 cy = coefficients[0];
+    const s32 rv = coefficients[1];
+    const s32 gv = coefficients[2];
+    const s32 gu = coefficients[3];
+    const s32 bu = coefficients[4];
+    constexpr s32 rounding_offset = 0x18;
+    const s32 r_offset = coefficients[5] + rounding_offset;
+    const s32 g_offset = coefficients[6] + rounding_offset;
+    const s32 b_offset = coefficients[7] + rounding_offset;
+
     for (unsigned int y = 0; y < height; ++y) {
-        for (unsigned int x = 0; x < width; ++x) {
-            s32 Y;
-            s32 U;
-            s32 V;
+        for (unsigned int tile = 0; tile < width / 8; ++tile) {
+            const unsigned int x = tile * 8;
+            std::array<s32, 8> Y;
+            std::array<s32, 8> U;
+            std::array<s32, 8> V;
             if constexpr (input_format == InputFormat::YUV422_Indiv8 ||
-                          input_format == InputFormat::YUV422_Indiv16) {
-                Y = input_Y[y * width + x];
-                U = input_U[(y * width + x) / 2];
-                V = input_V[(y * width + x) / 2];
-            } else if constexpr (input_format == InputFormat::YUV420_Indiv8 ||
-                                 input_format == InputFormat::YUV420_Indiv16) {
-                Y = input_Y[y * width + x];
-                U = input_U[((y / 2) * width + x) / 2];
-                V = input_V[((y / 2) * width + x) / 2];
+                          input_format == InputFormat::YUV422_Indiv16 ||
+                          input_format == InputFormat::YUV420_Indiv8 ||
+                          input_format == InputFormat::YUV420_Indiv16) {
+                constexpr bool half_height = input_format == InputFormat::YUV420_Indiv8 ||
+                                             input_format == InputFormat::YUV420_Indiv16;
+                const u8* const line_Y = input_Y + y * width + x;
+                const unsigned int chroma = ((half_height ? y / 2 : y) * width + x) / 2;
+                const u8* const line_U = input_U + chroma;
+                const u8* const line_V = input_V + chroma;
+                for (unsigned int i = 0; i < 8; ++i) {
+                    Y[i] = line_Y[i];
+                }
+                for (unsigned int i = 0; i < 4; ++i) {
+                    U[i * 2] = U[i * 2 + 1] = line_U[i];
+                    V[i * 2] = V[i * 2 + 1] = line_V[i];
+                }
             } else if constexpr (input_format == InputFormat::YUYV422_Interleaved) {
-                Y = input_Y[(y * width + x) * 2];
-                U = input_Y[(y * width + (x / 2) * 2) * 2 + 1];
-                V = input_Y[(y * width + (x / 2) * 2) * 2 + 3];
+                const u8* const line = input_Y + (y * width + x) * 2;
+                for (unsigned int i = 0; i < 4; ++i) {
+                    Y[i * 2] = line[i * 4];
+                    Y[i * 2 + 1] = line[i * 4 + 2];
+                    U[i * 2] = U[i * 2 + 1] = line[i * 4 + 1];
+                    V[i * 2] = V[i * 2 + 1] = line[i * 4 + 3];
+                }
             } else {
                 UNREACHABLE_MSG("Unknown Y2R input format {}", input_format);
                 return;
             }
 
             // This conversion process is bit-exact with hardware, as far as could be tested.
-            auto& c = coefficients;
-            s32 cY = c[0] * Y;
-
-            s32 r = cY + c[1] * V;
-            s32 g = cY - c[2] * V - c[3] * U;
-            s32 b = cY + c[4] * U;
-
-            const s32 rounding_offset = 0x18;
-            r = (r >> 3) + c[5] + rounding_offset;
-            g = (g >> 3) + c[6] + rounding_offset;
-            b = (b >> 3) + c[7] + rounding_offset;
-
-            unsigned int tile = x / 8;
-            unsigned int tile_x = x % 8;
-            u32* out = &output[tile][y * 8 + tile_x];
-            *out = ((u32)std::clamp(r >> 5, 0, 0xFF) << 24) |
-                   ((u32)std::clamp(g >> 5, 0, 0xFF) << 16) |
-                   ((u32)std::clamp(b >> 5, 0, 0xFF) << 8);
+            std::array<u32, 8> row;
+            for (unsigned int i = 0; i < 8; ++i) {
+                const s32 cY = cy * Y[i];
+                const s32 r = ((cY + rv * V[i]) >> 3) + r_offset;
+                const s32 g = ((cY - gv * V[i] - gu * U[i]) >> 3) + g_offset;
+                const s32 b = ((cY + bu * U[i]) >> 3) + b_offset;
+                row[i] = (static_cast<u32>(std::clamp(r >> 5, 0, 0xFF)) << 24) |
+                         (static_cast<u32>(std::clamp(g >> 5, 0, 0xFF)) << 16) |
+                         (static_cast<u32>(std::clamp(b >> 5, 0, 0xFF)) << 8);
+            }
+            std::memcpy(&output[tile][y * 8], row.data(), sizeof(row));
         }
     }
 }
@@ -88,8 +106,12 @@ static void ReceiveData(Memory::MemorySystem& memory, u8* output, ConversionBuff
     ASSERT(amount_of_data % output_unit == 0);
 
     while (amount_of_data > 0) {
-        for (std::size_t i = 0; i < output_unit; ++i) {
-            output[i] = input[i * N];
+        if constexpr (N == 1) {
+            std::memcpy(output, input, output_unit);
+        } else {
+            for (std::size_t i = 0; i < output_unit; ++i) {
+                output[i] = input[i * N];
+            }
         }
 
         output += output_unit;
@@ -110,7 +132,28 @@ static void SendData(Memory::MemorySystem& memory, const u32* input, ConversionB
     u8* output = memory.GetPointer(buf.address);
 
     while (amount_of_data > 0) {
-        u8* unit_end = output + buf.transfer_unit;
+        const u8* const unit_end = output + buf.transfer_unit;
+        if constexpr (output_format == OutputFormat::RGB565 ||
+                      output_format == OutputFormat::RGB5A1) {
+            // (As Common::Color's encoders do it, a transfer at a time)
+            const int count = (buf.transfer_unit + 1) / 2;
+            const u16 opaque = alpha >> 7;
+            for (int i = 0; i < count; ++i) {
+                const u32 color = input[i];
+                u16_le value;
+                if constexpr (output_format == OutputFormat::RGB565) {
+                    value = static_cast<u16>(((color >> 16) & 0xF800) | ((color >> 13) & 0x07E0) |
+                                             ((color >> 11) & 0x001F));
+                } else {
+                    value = static_cast<u16>(((color >> 16) & 0xF800) | ((color >> 13) & 0x07C0) |
+                                             ((color >> 10) & 0x003E) | opaque);
+                }
+                std::memcpy(output + i * 2, &value, sizeof(value));
+            }
+            input += count;
+            output += count * 2;
+            amount_of_data -= count;
+        }
         while (output < unit_end) {
             u32 color = *input++;
             Common::Vec4<u8> col_vec{(u8)(color >> 24), (u8)(color >> 16), (u8)(color >> 8), alpha};
@@ -121,12 +164,6 @@ static void SendData(Memory::MemorySystem& memory, const u32* input, ConversionB
             } else if constexpr (output_format == OutputFormat::RGB8) {
                 Common::Color::EncodeRGB8(col_vec, output);
                 output += 3;
-            } else if constexpr (output_format == OutputFormat::RGB5A1) {
-                Common::Color::EncodeRGB5A1(col_vec, output);
-                output += 2;
-            } else if constexpr (output_format == OutputFormat::RGB565) {
-                Common::Color::EncodeRGB565(col_vec, output);
-                output += 2;
             } else {
                 UNREACHABLE_MSG("Unknown Y2R output format {}", output_format);
             }
@@ -168,8 +205,9 @@ static const u8 morton_lut[TILE_SIZE] = {
 
 static void RotateTile0(const ImageTile& input, ImageTile& output, int height,
                         const u8 out_map[64]) {
-    for (int i = 0; i < height * 8; ++i) {
-        output[out_map[i]] = input[i];
+    // (Either map keeps the two pixels of a pair next to each other)
+    for (int i = 0; i < height * 8; i += 2) {
+        std::memcpy(&output[out_map[i]], &input[i], sizeof(u32) * 2);
     }
 }
 
@@ -349,27 +387,31 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
         for (std::size_t i = 0; i < num_tiles; ++i) {
             int image_strip_width = 0;
             int output_stride = 0;
+            // A whole tile of the output is made in its place
+            ImageTile& out_tile = cvt.block_alignment == BlockAlignment::Block8x8
+                                      ? *reinterpret_cast<ImageTile*>(output_buffer)
+                                      : tmp_tile;
 
             switch (cvt.rotation) {
             case Rotation::None:
-                RotateTile0(tiles[i], tmp_tile, row_height, tile_remap);
+                RotateTile0(tiles[i], out_tile, row_height, tile_remap);
                 image_strip_width = cvt.input_line_width;
                 output_stride = 8;
                 break;
             case Rotation::Clockwise_90:
-                RotateTile90(tiles[i], tmp_tile, row_height, tile_remap);
+                RotateTile90(tiles[i], out_tile, row_height, tile_remap);
                 image_strip_width = 8;
                 output_stride = 8 * row_height;
                 break;
             case Rotation::Clockwise_180:
                 // For 180 and 270 degree rotations we also invert the order of tiles in the strip,
                 // since the rotates are done individually on each tile.
-                RotateTile180(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
+                RotateTile180(tiles[num_tiles - i - 1], out_tile, row_height, tile_remap);
                 image_strip_width = cvt.input_line_width;
                 output_stride = 8;
                 break;
             case Rotation::Clockwise_270:
-                RotateTile270(tiles[num_tiles - i - 1], tmp_tile, row_height, tile_remap);
+                RotateTile270(tiles[num_tiles - i - 1], out_tile, row_height, tile_remap);
                 image_strip_width = 8;
                 output_stride = 8 * row_height;
                 break;
@@ -381,7 +423,6 @@ void PerformConversion(Memory::MemorySystem& memory, ConversionConfiguration cvt
                 output_buffer += output_stride;
                 break;
             case BlockAlignment::Block8x8:
-                WriteTileToOutput(output_buffer, tmp_tile, 8, 8);
                 output_buffer += TILE_SIZE;
                 break;
             }
