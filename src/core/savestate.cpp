@@ -310,18 +310,6 @@ void System::LoadState(u32 slot) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
-    std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
-    oarchive oa{sstream};
-    oa&* this;
-
-    const std::string& str{sstream.str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
-    if (buffer.empty()) {
-        throw std::runtime_error("Could not compress save state");
-    }
-
     CSTHeader header{};
     header.filetype = header_magic_bytes;
     header.program_id = title_id;
@@ -343,7 +331,22 @@ std::vector<u8> System::SaveStateBuffer() const {
                 std::min(build_version.length(), sizeof(header.build_version) - 1));
 
     std::vector<u8> result((u8*)&header, (u8*)&header + sizeof(header));
-    std::copy(buffer.begin(), buffer.end(), std::back_inserter(result));
+
+    // 游典: compressed as it is written, as SaveState's file is. Held whole first it took a gigabyte for a
+    // moment at every save, and on a handheld with 4 GB (Retroid Pocket Duo Lite) the system closed the App.
+    Common::Compression::ZstdOStreamBuf zstd_buf{[&result](const u8* src, std::size_t len) {
+        result.insert(result.end(), src, src + len);
+        return len;
+    }};
+    std::ostream sstream{&zstd_buf};
+    sstream.exceptions(std::ios_base::badbit | std::ios_base::failbit);
+    {
+        oarchive oa{sstream};
+        oa&* this;
+    }
+    if (!zstd_buf.Complete()) {
+        throw std::runtime_error("Could not compress save state");
+    }
 
     return result;
 }
