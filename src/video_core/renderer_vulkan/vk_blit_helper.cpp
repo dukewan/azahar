@@ -477,7 +477,7 @@ BlitHelper::~BlitHelper() {
 }
 
 void BindBlitState(vk::CommandBuffer cmdbuf, vk::PipelineLayout layout,
-                   const VideoCore::TextureBlit& blit, const Surface& dest,
+                   const VideoCore::TextureBlit& blit, vk::Extent2D source_extent,
                    Common::Vec2i stencil_at = {}) {
     const vk::Offset2D offset{
         .x = std::min<s32>(blit.dst_rect.left, blit.dst_rect.right),
@@ -499,12 +499,16 @@ void BindBlitState(vk::CommandBuffer cmdbuf, vk::PipelineLayout layout,
         .offset = offset,
         .extent = extent,
     };
-    const float scale_x = static_cast<float>(blit.src_rect.GetWidth());
-    const float scale_y = static_cast<float>(blit.src_rect.GetHeight());
+    // The sampler takes coordinates from 0 to 1, not pixels: given pixels, every fragment read the
+    // source's last texel, and a depth buffer that changed its scale came out as that one value
+    // (The Great Ace Attorney: the scene black, as its depth buffer's far corner is never cleared)
+    const float texel_x = 1.0f / static_cast<float>(source_extent.width);
+    const float texel_y = 1.0f / static_cast<float>(source_extent.height);
     const PushConstants push_constants{
-        .tex_scale = {scale_x, scale_y},
-        .tex_offset = {static_cast<float>(blit.src_rect.left),
-                       static_cast<float>(blit.src_rect.bottom)},
+        .tex_scale = {static_cast<float>(blit.src_rect.GetWidth()) * texel_x,
+                      static_cast<float>(blit.src_rect.GetHeight()) * texel_y},
+        .tex_offset = {static_cast<float>(blit.src_rect.left) * texel_x,
+                       static_cast<float>(blit.src_rect.bottom) * texel_y},
         .stencil_at = {stencil_at.x, stencil_at.y},
     };
     cmdbuf.setViewport(0, viewport);
@@ -626,13 +630,14 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
     };
     renderpass_cache.BeginRendering(depth_pass);
 
-    scheduler.Record([blit, descriptor_set, &dest, this, stencil_at](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([blit, descriptor_set, extent = source.ImageExtent(), this,
+                      stencil_at](vk::CommandBuffer cmdbuf) {
         const vk::PipelineLayout layout = two_textures_pipeline_layout;
 
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics,
                             stencil_at ? depth_blit_bytes_pipeline : depth_blit_pipeline);
         cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, descriptor_set, {});
-        BindBlitState(cmdbuf, layout, blit, dest, stencil_at.value_or(Common::Vec2i{}));
+        BindBlitState(cmdbuf, layout, blit, extent, stencil_at.value_or(Common::Vec2i{}));
         cmdbuf.draw(3, 1, 0, 0);
     });
     scheduler.MakeDirty(StateFlags::Pipeline);
