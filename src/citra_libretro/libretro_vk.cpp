@@ -147,6 +147,19 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     const bool has_fragment_shader_barycentric = AddExtensionIfAvailable(
         enabled_exts, available_exts, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
 
+    // (what upstream went on to use since: without them the renderer used parts of the device that were off)
+    AddExtensionIfAvailable(enabled_exts, available_exts,
+                            VK_EXT_SEPARATE_STENCIL_USAGE_EXTENSION_NAME);
+    const bool has_graphics_pipeline_library =
+        is_turnip &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+    const bool has_fragment_shading_rate =
+        is_turnip && AddExtensionIfAvailable(enabled_exts, available_exts,
+                                             VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+
     // Merge frontend's required features with our baseline
     VkPhysicalDeviceFeatures merged_features{};
     if (required_features) {
@@ -176,6 +189,10 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES_EXT};
     VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR barycentric_features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR};
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT pipeline_library_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    VkPhysicalDeviceFragmentShadingRateFeaturesKHR shading_rate_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     void* feature_chain = nullptr;
     const auto link = [&feature_chain](bool wanted, auto& features) {
         if (wanted) {
@@ -191,6 +208,8 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     link(has_fragment_shader_interlock, interlock_features);
     link(has_pipeline_creation_cache_control, cache_control_features);
     link(has_fragment_shader_barycentric, barycentric_features);
+    link(has_graphics_pipeline_library, pipeline_library_features);
+    link(has_fragment_shading_rate, shading_rate_features);
 
     VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     supported.pNext = feature_chain;
@@ -204,6 +223,9 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         // Of robustness2 only the null descriptor is used (the rest costs for nothing).
         robustness2_features.robustBufferAccess2 = VK_FALSE;
         robustness2_features.robustImageAccess2 = VK_FALSE;
+        // Of the shading rate only a pipeline's own (as upstream asks).
+        shading_rate_features.primitiveFragmentShadingRate = VK_FALSE;
+        shading_rate_features.attachmentFragmentShadingRate = VK_FALSE;
     } else {
         PFN_vkGetPhysicalDeviceFeatures vkGetPhysicalDeviceFeatures =
             (PFN_vkGetPhysicalDeviceFeatures)get_instance_proc_addr(
@@ -229,6 +251,9 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         merged_features.shaderStorageImageMultisample = VK_TRUE;
     if (device_features.shaderClipDistance)
         merged_features.shaderClipDistance = VK_TRUE;
+    // ETC1 textures kept in their blocks (Instance::GetEtcBlockTraits)
+    if (device_features.textureCompressionETC2)
+        merged_features.textureCompressionETC2 = VK_TRUE;
 
     // Find queue family with graphics support
     PFN_vkGetPhysicalDeviceQueueFamilyProperties vkGetPhysicalDeviceQueueFamilyProperties =
