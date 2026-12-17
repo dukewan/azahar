@@ -128,6 +128,196 @@ TEST_CASE("WideScreenPolicy projection detection, config parsing, and draw decis
             policy.Decide(regs, vs_setup, [] { return false; }, [](DrawBox&) { return false; });
         CHECK(bottom == WideScales{});
     }
+
+    SECTION("Decide leaves full-screen screen-parallel perspective overlays unsqueezed with guards") {
+        WideScreenPolicy policy;
+        RegsInternal regs{};
+        ShaderSetup vs_setup{};
+        vs_setup.uniforms = MakeProjectionUniforms(0, 0.f, 2.0f, 1.2f, 0.f, -1.f);
+        vs_setup.uniforms_epoch = 1;
+
+        regs.rasterizer.viewport_size_x.Assign(ToF24Raw(120.f));
+        regs.rasterizer.viewport_size_y.Assign(ToF24Raw(200.f));
+        regs.rasterizer.viewport_corner.x.Assign(0);
+        regs.rasterizer.viewport_corner.y.Assign(0);
+        regs.pipeline.num_vertices = 6;
+        regs.lighting.disable.Assign(1);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(0);
+
+        constexpr f32 factor = 15.f / 16.f;
+        policy.SetFactor(factor);
+
+        const DrawBox fe_overlay{-1.f, 1.f, -1.f, 1.f, 1.033f, 600.f, 600.f, -0.4167f, -0.4167f};
+
+        // Positive case: unlit, non-depth-writing, screen-parallel full-screen quad at w=600.
+        const WideScales overlay = policy.Decide(
+            regs, vs_setup, [] { return false; },
+            [&](DrawBox& box) {
+                box = fe_overlay;
+                return true;
+            });
+        CHECK(overlay == WideScales{1.f, 1.f, 1.f});
+
+        // Guard: lighting enabled -> keep perspective scale.
+        regs.lighting.disable.Assign(0);
+        const WideScales lit = policy.Decide(
+            regs, vs_setup, [] { return false; },
+            [&](DrawBox& box) {
+                box = fe_overlay;
+                return true;
+            });
+        CHECK(lit.y == factor);
+        regs.lighting.disable.Assign(1);
+
+        // Positive case: depth_write_enable set while depth_test_enable is off (NW4C / MK7 fade
+        // overlays leave depth_write_enable dirty with depth testing disabled, so no depth is
+        // written).
+        regs.framebuffer.output_merger.depth_test_enable.Assign(0);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(1);
+        const WideScales ztest_off = policy.Decide(
+            regs, vs_setup, [] { return false; },
+            [&](DrawBox& box) {
+                box = fe_overlay;
+                return true;
+            });
+        CHECK(ztest_off == WideScales{1.f, 1.f, 1.f});
+
+        // Guard: depth test and depth write both enabled -> keep perspective scale.
+        regs.framebuffer.output_merger.depth_test_enable.Assign(1);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(1);
+        const WideScales depth_write = policy.Decide(
+            regs, vs_setup, [] { return false; },
+            [&](DrawBox& box) {
+                box = fe_overlay;
+                return true;
+            });
+        CHECK(depth_write.y == factor);
+        regs.framebuffer.output_merger.depth_test_enable.Assign(0);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(0);
+
+        // Guard: varying clip W (tilted 3D plane) -> keep perspective scale.
+        DrawBox tilted = fe_overlay;
+        tilted.min_w = 590.f;
+        tilted.max_w = 610.f;
+        CHECK(policy.Decide(regs, vs_setup, [] { return false; },
+                            [&](DrawBox& box) {
+                                box = tilted;
+                                return true;
+                            })
+                  .y == factor);
+
+        // Guard: varying NDC Z -> keep perspective scale.
+        DrawBox sloped_z = fe_overlay;
+        sloped_z.max_z = -0.40f;
+        CHECK(policy.Decide(regs, vs_setup, [] { return false; },
+                            [&](DrawBox& box) {
+                                box = sloped_z;
+                                return true;
+                            })
+                  .y == factor);
+
+        // Guard: oversized close-up 3D wall (unclamped |NDC| > OVERLAY_MAX_NDC) -> keep scale.
+        DrawBox close_wall = fe_overlay;
+        close_wall.max_abs_ndc = 3.5f;
+        CHECK(policy.Decide(regs, vs_setup, [] { return false; },
+                            [&](DrawBox& box) {
+                                box = close_wall;
+                                return true;
+                            })
+                  .y == factor);
+
+        // Guard: does not cover all 4 edges (e.g. horizontal band only) -> keep perspective scale.
+        DrawBox partial = fe_overlay;
+        partial.left = -0.5f;
+        CHECK(policy.Decide(regs, vs_setup, [] { return false; },
+                            [&](DrawBox& box) {
+                                box = partial;
+                                return true;
+                            })
+                  .y == factor);
+
+        // Guard: unpopulated min_w (0) -> keep perspective scale.
+        const DrawBox unpopulated{-1.f, 1.f, -1.f, 1.f};
+        CHECK(policy.Decide(regs, vs_setup, [] { return false; },
+                            [&](DrawBox& box) {
+                                box = unpopulated;
+                                return true;
+                            })
+                  .y == factor);
+    }
+
+    SECTION("Decide keeps flat == y on lit depth-using 3D meshes so vertices crossing w=1 never spike") {
+        WideScreenPolicy policy;
+        RegsInternal regs{};
+        ShaderSetup vs_setup{};
+        vs_setup.uniforms = MakeProjectionUniforms(0, 0.f, 2.0f, 1.2f, 0.f, -1.f);
+        vs_setup.uniforms_epoch = 1;
+
+        constexpr f32 factor = 15.f / 16.f;
+        policy.SetFactor(factor);
+
+        // 2x-vertical AA top screen (480x400 -> half 240x200), lit + depth-tested 3D mesh (e.g. Mario Golf Toad).
+        regs.rasterizer.viewport_size_x.Assign(ToF24Raw(240.f));
+        regs.rasterizer.viewport_size_y.Assign(ToF24Raw(200.f));
+        regs.rasterizer.viewport_corner.x.Assign(0);
+        regs.rasterizer.viewport_corner.y.Assign(0);
+        regs.pipeline.num_vertices = 1896;
+        regs.lighting.disable.Assign(0);
+        regs.framebuffer.output_merger.depth_test_enable.Assign(1);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(1);
+
+        const WideScales toad =
+            policy.Decide(regs, vs_setup, [] { return false; }, [](DrawBox&) { return false; });
+        CHECK(toad.x == 1.f);
+        CHECK(toad.y == factor);
+        CHECK(toad.flat == factor);
+
+        // Verify WidenVertex is continuous across w = 1.0 (no horizontal spike).
+        for (const f32 w : {0.999f, 1.0f, 1.001f}) {
+            OutputVertex v{};
+            v.pos = {f24::FromFloat32(0.25f), f24::FromFloat32(-0.85f), f24::FromFloat32(-0.9f),
+                     f24::FromFloat32(w)};
+            WideScreenPolicy::WidenVertex(toad, v);
+            CHECK(std::abs(v.pos.y.ToFloat32() - (-0.85f * factor)) < 1e-3f);
+        }
+
+        // Lit depth-tested 3D mesh on 240x400 sampling a GPU shadow map or under hud=stretch.
+        regs.rasterizer.viewport_size_x.Assign(ToF24Raw(120.f));
+        const WideScales shadow_receiver =
+            policy.Decide(regs, vs_setup, [] { return true; }, [](DrawBox&) { return false; });
+        CHECK(shadow_receiver.y == factor);
+        CHECK(shadow_receiver.flat == factor);
+
+        policy.ParseConfig("hud = stretch\n");
+        const WideScales stretched_hud_3d =
+            policy.Decide(regs, vs_setup, [] { return false; }, [](DrawBox&) { return false; });
+        CHECK(stretched_hud_3d.y == factor);
+        CHECK(stretched_hud_3d.flat == factor);
+
+        // Guard: unlit draw (e.g. 2D HUD / post-process filter) keeps flat = 1.0.
+        regs.lighting.disable.Assign(1);
+        const WideScales unlit_hud =
+            policy.Decide(regs, vs_setup, [] { return false; }, [](DrawBox&) { return false; });
+        CHECK(unlit_hud.flat == 1.f);
+
+        // Guard: lit draw with neither depth test nor depth write keeps flat = 1.0.
+        regs.lighting.disable.Assign(0);
+        regs.framebuffer.output_merger.depth_test_enable.Assign(0);
+        regs.framebuffer.output_merger.depth_write_enable.Assign(0);
+        const WideScales no_depth =
+            policy.Decide(regs, vs_setup, [] { return true; }, [](DrawBox&) { return false; });
+        CHECK(no_depth.flat == 1.f);
+
+        // Guard: upright projection (axis 0 -> x scaled, y == 1.0) does not scale flat y.
+        regs.framebuffer.output_merger.depth_test_enable.Assign(1);
+        vs_setup.uniforms = MakeProjectionUniforms(0, 1.2f, 0.f, 0.f, 2.0f, -1.f);
+        vs_setup.uniforms_epoch = 2;
+        const WideScales upright =
+            policy.Decide(regs, vs_setup, [] { return false; }, [](DrawBox&) { return false; });
+        CHECK(upright.x == factor);
+        CHECK(upright.y == 1.f);
+        CHECK(upright.flat == 1.f);
+    }
 }
 
 TEST_CASE("ProgramAnalysis static bytecode walkers", "[video_core]") {
