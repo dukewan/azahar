@@ -859,6 +859,10 @@ GraphicsPipeline* PipelineCache::FindPipeline(PipelineInfo& info, bool wait_buil
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built, for_draw)) {
         return nullptr;
     }
+    // (the driver couldn't build it: the draw is left out rather than drawn with no pipeline)
+    if (pipeline->Failed()) {
+        return nullptr;
+    }
     return pipeline;
 }
 
@@ -1011,7 +1015,10 @@ void PipelineCache::BindFound(GraphicsPipeline* pipeline, const PipelineInfo& in
                              built_here ? "built on the render thread" : "a worker had it");
                 }
             }
-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+            // (built and failed while this draw waited for it: the last one bound stays)
+            if (pipeline->Handle()) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+            }
         }
 
         cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0,

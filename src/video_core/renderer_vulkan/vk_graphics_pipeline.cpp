@@ -459,6 +459,29 @@ bool GraphicsPipeline::BuildNowOrWait() {
 }
 
 bool GraphicsPipeline::Build(bool fail_on_compile_required, bool for_waiting_draw, bool optimize) {
+    // A driver that answers a pipeline with an error (vulkan.hpp throws it) had the whole player go
+    // down, from a worker thread no one catches on: the RG DDS's own Adreno 750 driver (Android 16),
+    // vk::Device::createGraphicsPipelineUnique: ErrorUnknown as 毛线耀西 opened (log 1219-EYV8W). The
+    // pipeline is marked failed instead and its draws are left out; the game goes on.
+    try {
+        return BuildOnce(fail_on_compile_required, for_waiting_draw, optimize);
+    } catch (const vk::SystemError& e) {
+        if (optimize) {
+            // the one put together from parts stays in use
+            LOG_ERROR(Render_Vulkan, "Building a pipeline in one piece failed ({}), parts kept",
+                      e.what());
+            return false;
+        }
+        LOG_ERROR(Render_Vulkan, "The driver couldn't build a pipeline ({}): its draws are left out",
+                  e.what());
+        failed.store(true, std::memory_order_release);
+        MarkDone();
+        return false;
+    }
+}
+
+bool GraphicsPipeline::BuildOnce(bool fail_on_compile_required, bool for_waiting_draw,
+                                 bool optimize) {
     MICROPROFILE_SCOPE(Vulkan_Pipeline);
     CITRA_HITCH_SCOPE(ShaderCompile);
     // The fail_on_compile_required variant only asks the driver for an already-cached pipeline.

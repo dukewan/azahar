@@ -433,6 +433,11 @@ public:
     bool Build(bool fail_on_compile_required = false, bool for_waiting_draw = false,
                bool optimize = false);
 
+    /// The driver couldn't build it (an error, not a compile asked for): draws with it are left out
+    [[nodiscard]] bool Failed() const noexcept {
+        return failed.load(std::memory_order_acquire);
+    }
+
     /// Returns once the pipeline is built, for a draw that cannot go on without it. A build
     /// that is still waiting for a worker is done on the calling thread right away: the workers
     /// can have many other pipelines to get through first. True if the calling thread built it.
@@ -450,6 +455,9 @@ private:
     /// draws that can go without on their lists
     Common::ThreadWorker* urgent_worker;
     PipelineParts* parts;
+
+    bool BuildOnce(bool fail_on_compile_required, bool for_waiting_draw, bool optimize);
+    std::atomic_bool failed{false};
 
     vk::UniquePipeline pipeline;
     /// Built in one piece after `pipeline` was put together from parts. That one stays, as
