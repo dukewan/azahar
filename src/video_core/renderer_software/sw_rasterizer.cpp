@@ -569,8 +569,11 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
             // The whole texture (one face of a cube) inside one memory region, or no texture: a game's
             // unit left pointing past the end of VRAM (马里奥与路易吉RPG1 DX, 0x1868D780) read outside the
             // backing memory. Drawn black, as an unset address is above.
-            const u8* texture_data = memory.GetPhysicalPointer(
-                texture_address, static_cast<std::size_t>(info.stride) * (info.height / 8));
+            const std::size_t texture_size =
+                static_cast<std::size_t>(info.stride) * (info.height / 8);
+            const u8* texture_data = memory.PhysicalBytesFrom(texture_address) >= texture_size
+                                         ? memory.GetPhysicalPointer(texture_address)
+                                         : nullptr;
             if (!texture_data) [[unlikely]] {
                 texture_color[i] = {0, 0, 0, 255};
             } else {
