@@ -5,10 +5,16 @@ add_executable(tests
     common/slot_vector.cpp
     common/zstd_compression.cpp
     core/core_timing.cpp
+    core/file_sys/bundled_mods.cpp
+    core/file_sys/cia_install.cpp
     core/file_sys/path_parser.cpp
     core/hle/kernel/hle_ipc.cpp
     core/memory/gpu_guard.cpp
     core/memory/memory.cpp
+    core/run_ahead_policy.cpp
+    core/run_ahead_rollback.cpp
+    core/savestate.cpp
+    core/savestate_compatibility_policy.cpp
     core/memory/vm_manager.cpp
     precompiled_headers.h
     audio_core/hle/hle.cpp
@@ -17,6 +23,7 @@ add_executable(tests
     audio_core/audio_fixures.h
     audio_core/decoder_tests.cpp
     video_core/frame_liveness.cpp
+    video_core/low_latency_policies.cpp
     video_core/pica_policies.cpp
     video_core/pica_types.cpp
     video_core/renderer_policies.cpp
