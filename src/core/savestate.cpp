@@ -646,8 +646,6 @@ std::vector<u8> System::SaveStateBuffer() const {
     std::memcpy(header.build_version.data(), build_version.c_str(),
                 std::min(build_version.length(), sizeof(header.build_version) - 1));
     FillAzrfMeta(header.azrf_meta, title_id, GetCurrentMemoryMode());
-    header.azrf_meta.payload_size = static_cast<u64>(buffer.size());
-    header.azrf_meta.payload_xxh3 = XXH3_64bits(buffer.data(), buffer.size());
 
     std::vector<u8> result((u8*)&header, (u8*)&header + sizeof(header));
 
@@ -666,6 +664,11 @@ std::vector<u8> System::SaveStateBuffer() const {
     if (!zstd_buf.Complete()) {
         throw std::runtime_error("Could not compress save state");
     }
+    // What the payload came to, known only now: into the header at its front.
+    header.azrf_meta.payload_size = static_cast<u64>(result.size() - sizeof(header));
+    header.azrf_meta.payload_xxh3 =
+        XXH3_64bits(result.data() + sizeof(header), result.size() - sizeof(header));
+    std::memcpy(result.data(), &header, sizeof(header));
 
     return result;
 }

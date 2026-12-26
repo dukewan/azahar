@@ -143,6 +143,11 @@ public:
         return 1.0;
     }
 
+    /// The frontend paces the frames, never this window.
+    bool IsPacingActive() const {
+        return false;
+    }
+
     /// This is called to notify the rendering backend of a surface change
     void NotifySurfaceChanged();
 

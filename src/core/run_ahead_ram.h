@@ -14,6 +14,11 @@
 #include <vector>
 #include "common/common_types.h"
 
+// (游典) A macro in Android's own headers (bionic's page_size.h), which some libretro sources bring in first.
+#ifdef PAGE_SIZE
+#undef PAGE_SIZE
+#endif
+
 namespace Core {
 
 /**
