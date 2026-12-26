@@ -81,6 +81,8 @@ static constexpr const char* large_screen_proportion =
 static constexpr const char* small_screen_position = citra_setting(BaseKeys::small_screen_position);
 static constexpr const char* render_3d = citra_setting(BaseKeys::render_3d);
 static constexpr const char* factor_3d = citra_setting(BaseKeys::factor_3d);
+// (游典) the top screen in 16:9, games drawing more of their scene to its sides (rfandango's, Vulkan)
+static constexpr const char* wide_top_screen = "citra_wide_top_screen";
 } // namespace layout
 
 namespace storage {
@@ -561,6 +563,20 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { nullptr, nullptr }
         },
         "default"
+    },
+    {
+        config::layout::wide_top_screen,
+        "16:9 Top Screen",
+        "16:9 Top Screen",
+        "Shows the top screen in 16:9, with more of the scene to the sides where the game allows it.",
+        nullptr,
+        config::category::layout,
+        {
+            { config::disabled, "Disabled" },
+            { config::enabled, "Enabled" },
+            { nullptr, nullptr }
+        },
+        config::disabled
     },
     {
         config::layout::swap_screen,
@@ -1147,6 +1163,10 @@ static Settings::StereoRenderOption GetStereoRenderOption(const std::string& nam
 static void ParseLayoutOptions(void) {
     Settings::values.layout_option =
         GetLayoutOption(LibRetro::FetchVariable(config::layout::layout_option, "default"));
+
+    Settings::values.wide_top_screen =
+        LibRetro::FetchVariable(config::layout::wide_top_screen, config::disabled) ==
+        config::enabled;
 
     Settings::values.render_3d =
         GetStereoRenderOption(LibRetro::FetchVariable(config::layout::render_3d, "off"));

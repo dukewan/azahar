@@ -30,7 +30,7 @@ bool IsTopScreenWide() {
 }
 
 /// The width the top screen is shown in for its height of 240: its own, or that of 16:9
-static u32 TopScreenWidth() {
+u32 TopScreenWidth() {
     static constexpr u32 WIDE_WIDTH = (Core::kScreenTopHeight * 16 + 8) / 9;
     return IsTopScreenWide() ? WIDE_WIDTH : Core::kScreenTopWidth;
 }

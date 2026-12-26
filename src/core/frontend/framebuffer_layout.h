@@ -30,6 +30,9 @@ struct CardboardSettings {
 /// screen keeps its shape.
 bool IsTopScreenWide();
 
+/// The width the top screen is shown in for its height of 240: its own, or that of 16:9 (427)
+u32 TopScreenWidth();
+
 /// Describes the layout of the window framebuffer (size and top/bottom screen positions)
 struct FramebufferLayout {
     u32 width;

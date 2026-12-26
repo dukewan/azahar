@@ -14,6 +14,7 @@
 #include "citra_libretro/input/input_factory.h"
 #include "common/settings.h"
 #include "core/3ds.h"
+#include "core/frontend/framebuffer_layout.h"
 #ifdef ENABLE_OPENGL
 #include "video_core/renderer_opengl/gl_state.h"
 #endif
@@ -238,6 +239,8 @@ LayoutGeometry ComputeLayoutGeometry() {
     unsigned baseX;
     unsigned baseY;
     bool emulated_pointer = true;
+    // (游典) 427 with the top screen in 16:9
+    const unsigned top_width = Layout::TopScreenWidth();
 
     float scaling = Settings::values.resolution_factor.GetValue();
     bool swapped = Settings::values.swap_screen.GetValue();
@@ -248,7 +251,7 @@ LayoutGeometry ComputeLayoutGeometry() {
             baseX = Core::kScreenBottomWidth;
             baseY = Core::kScreenBottomHeight;
         } else { // Top screen visible
-            baseX = Core::kScreenTopWidth;
+            baseX = top_width;
             baseY = Core::kScreenTopHeight;
             emulated_pointer = false;
         }
@@ -257,10 +260,10 @@ LayoutGeometry ComputeLayoutGeometry() {
         break;
     case Settings::LayoutOption::LargeScreen:
         if (swapped) { // Bottom screen biggest
-            baseX = Core::kScreenBottomWidth + Core::kScreenTopWidth / 4;
+            baseX = Core::kScreenBottomWidth + top_width / 4;
             baseY = Core::kScreenBottomHeight;
         } else { // Top screen biggest
-            baseX = Core::kScreenTopWidth + Core::kScreenBottomWidth / 4;
+            baseX = top_width + Core::kScreenBottomWidth / 4;
             baseY = Core::kScreenTopHeight;
         }
 
@@ -275,16 +278,19 @@ LayoutGeometry ComputeLayoutGeometry() {
         }
         break;
     case Settings::LayoutOption::SideScreen:
-        baseX = Core::kScreenBottomWidth + Core::kScreenTopWidth;
+        baseX = Core::kScreenBottomWidth + top_width;
         baseY = Core::kScreenTopHeight;
         baseX *= scaling;
         baseY *= scaling;
         break;
     case Settings::LayoutOption::Default:
     default:
-        baseX = Core::kScreenTopWidth;
+        baseX = top_width;
         baseY = Core::kScreenTopHeight + Core::kScreenBottomHeight;
-        baseX *= scaling;
+        // (16:9 to the pixel of the drawn size: 427 left a black line under it on a 1080p screen)
+        baseX = Layout::IsTopScreenWide()
+                    ? static_cast<unsigned>(Core::kScreenTopHeight * scaling * 16.0f / 9.0f + 0.5f)
+                    : static_cast<unsigned>(baseX * scaling);
         baseY *= scaling;
         break;
     }
