@@ -1744,7 +1744,21 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed, const VideoCore::D
              (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
         renderpass_cache.NoteDrawTestsDepth(tests_depth);
     }
-    renderpass_cache.BeginRendering(framebuffer, draw_rect, overwrites_color, overwrites_depth);
+    // 游典: only a draw that is drawn overwrites anything. One whose pipeline is still being built
+    // is left out (AccelerateDrawBatchInternal), and a pass that began without loading for it
+    // showed what the GPU's tiles held: noise all over the picture, for as long as the shaders
+    // of a new scene took (The Legend of Zelda: Tri Force Heroes, 2.5 s with a cold shader
+    // cache on an Adreno 740). Such a pass loads. (Asked only of draws that overwrite all they
+    // cover, a few a frame; the build is queued here, a moment before the draw would.)
+    bool begins_unloaded = overwrites_color || overwrites_depth;
+    if (begins_unloaded && accelerate) {
+        begins_unloaded = !vs_pending && pipeline_cache.FindPipeline(pipeline_info, !async_shaders,
+                                                                     false) != nullptr;
+    } else if (begins_unloaded && stand_in_cpu_draw) {
+        begins_unloaded = pipeline_cache.FindPipeline(pipeline_info, false, false) != nullptr;
+    }
+    renderpass_cache.BeginRendering(framebuffer, draw_rect, overwrites_color && begins_unloaded,
+                                    overwrites_depth && begins_unloaded);
     renderpass_cache.SetClearDeferral(false);
 
     // Configure viewport and scissor
