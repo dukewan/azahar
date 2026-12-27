@@ -96,3 +96,12 @@ without a new image; shader caches in `shaders-rf`; a texture copy stops at the 
 region; image memory freed on the device it was made on; the cheat file read again at
 retro_cheat_reset (`.live` says so). dynarmic: github.com/dukewan/dynarmic branch `youdian-rf`
 (rfandango's plus the coprocessor no-op).
+
+### Branch `youdian-rf6` (2026-12-26)
+
+rfandango's `experimental` of 2026-12-23 merged. On top of what is above:
+- `citra_wide_top_screen` — the fork's 16:9 top screen (`WideScreenPolicy`) as a libretro option: 游典's 上屏宽屏.
+- A DLC .cia made for the edition whose data the game shares is found for it.
+- `src/video_core/renderer_vulkan/vk_rasterizer.cpp` — a pass begins without loading its target only for a draw
+  that is drawn. One left out while its pipeline is built left the GPU's tiles as they were: noise over the
+  whole picture for as long as a new scene's shaders took.
