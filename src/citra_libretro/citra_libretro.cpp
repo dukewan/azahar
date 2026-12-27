@@ -707,6 +707,14 @@ static bool YoudianInstallCias(std::string& file_path) {
     }
     // Its update (0004000E) and DLC (0004008C) .cia files in the same folder, installed once.
     const u32 low = static_cast<u32>(tid & 0xFFFFFFFF);
+    // The edition whose data the game shares by its exheader, whose DLC is the game's too (Fire Emblem if's special
+    // edition, 0012DE00: Birthright's 12DC, the DLC 0004008C 0012DC00).
+    u64 ext = 0;
+    if (auto game = Loader::GetLoader(file_path);
+        !game || game->ReadExtdataId(ext) != Loader::ResultStatus::Success || ext > 0xFFFFFF) {
+        ext = 0;
+    }
+    const u32 shared = ext ? static_cast<u32>(ext << 8) : low;
     const auto slash = original.find_last_of('/');
     if (slash == std::string::npos) {
         return true;
@@ -724,7 +732,9 @@ static bool YoudianInstallCias(std::string& file_path) {
         }
         const u64 other = infos.Unwrap().first.tid;
         const u32 high = static_cast<u32>(other >> 32);
-        if (static_cast<u32>(other & 0xFFFFFFFF) == low && (high == 0x0004000E || high == 0x0004008C)) {
+        const u32 other_low = static_cast<u32>(other & 0xFFFFFFFF);
+        if ((other_low == low && (high == 0x0004000E || high == 0x0004008C)) ||
+            (other_low == shared && high == 0x0004008C)) {
             YdInstallOne(e.physicalName, other, false);
         }
     }
