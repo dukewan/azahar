@@ -78,6 +78,41 @@ enum class UserPath {
 // Replaces install-specific paths with standard placeholders, and back again
 std::string SerializePath(const std::string& input, bool is_saving);
 
+// A folder under the user folder (the emulated SD card's, the NAND's, the mods') as a state carries it: kept whole
+// there, not as a placeholder. SavedHostPath: what is written, LoadedHostPath: the same place under this device's own
+// user folder, whichever device made the state (youdian).
+std::string SavedHostPath(const std::string& path);
+std::string LoadedHostPath(const std::string& path);
+
+// The folder [path] of a game's save, open in a state just read, made here if this device has none of that game yet:
+// without it nothing the game saves is kept. Only under the user folder.
+void MakeHostPath(const std::string& path);
+
+// A serializable folder under the user folder. Read by older builds too: still a plain string.
+struct HostPath : public boost::serialization::wrapper_traits<const HostPath> {
+    std::string& str;
+
+    explicit HostPath(std::string& _str) : str(_str) {}
+
+    static const HostPath make(std::string& str) {
+        return HostPath(str);
+    }
+
+    template <class Archive>
+    void save(Archive& ar, const unsigned int) const {
+        const std::string saved = SavedHostPath(str);
+        ar << saved;
+    }
+    template <class Archive>
+    void load(Archive& ar, const unsigned int) const {
+        ar >> str;
+        str = LoadedHostPath(str);
+    }
+
+    BOOST_SERIALIZATION_SPLIT_MEMBER();
+    friend class boost::serialization::access;
+};
+
 // A serializable path string
 struct Path : public boost::serialization::wrapper_traits<const Path> {
     std::string& str;
