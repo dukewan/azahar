@@ -6,10 +6,12 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 #include <boost/iostreams/device/file_descriptor.hpp>
@@ -1109,6 +1111,100 @@ std::string SerializePath(const std::string& input, bool is_saving) {
     StringReplace(result, "%CITRA_USER_SDMC%", GetUserPath(UserPath::SDMCDir), is_saving);
     StringReplace(result, "%CITRA_USER_NAND%", GetUserPath(UserPath::NANDDir), is_saving);
     return result;
+}
+
+namespace {
+struct UserFolder {
+    UserPath path;
+    std::string_view name;                  // under the user folder
+    std::vector<std::string_view> followed; // what may come after it, "" for nothing
+};
+
+const std::vector<UserFolder>& UserFolders() {
+    static const std::vector<UserFolder> folders{
+        {UserPath::SDMCDir, "/sdmc/", {"Nintendo 3DS/", ""}},
+        {UserPath::NANDDir, "/nand/", {"data/", "title/", "", "00000000000000000000000000000000/"}},
+        {UserPath::LoadDir, "/load/", {"mods/", "textures/", ""}},
+    };
+    return folders;
+}
+
+std::string Slashed(std::string path) {
+    std::replace(path.begin(), path.end(), '\\', '/');
+    return path;
+}
+
+// What [path] has after the folder [here], with forward slashes; nothing when it isn't under it. (Windows: its drive
+// letter and slashes are written one way or the other.)
+std::optional<std::string> RestUnder(const std::string& path, const std::string& here) {
+    const std::string plain = Slashed(path), folder = Slashed(here);
+    if (folder.empty() || plain.size() < folder.size()) {
+        return std::nullopt;
+    }
+    const auto same = [](char a, char b) {
+#ifdef _WIN32
+        const auto low = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+        return low(a) == low(b);
+#else
+        return a == b;
+#endif
+    };
+    if (!std::equal(folder.begin(), folder.end(), plain.begin(), same)) {
+        return std::nullopt;
+    }
+    return plain.substr(folder.size());
+}
+
+// Where the handhelds' 游典 keeps the user folder: what a computer writes, so that a handheld's older build, which takes
+// the folder as it is written, saves in the right place.
+constexpr std::string_view HANDHELD_USER_DIR = "/storage/emulated/0/youdian/saves/Azahar";
+} // namespace
+
+std::string SavedHostPath(const std::string& path) {
+#ifndef ANDROID
+    for (const auto& folder : UserFolders()) {
+        if (const auto rest = RestUnder(path, GetUserPath(folder.path))) {
+            return std::string(HANDHELD_USER_DIR) + std::string(folder.name) + *rest;
+        }
+    }
+#endif
+    return path;
+}
+
+std::string LoadedHostPath(const std::string& path) {
+    for (const auto& folder : UserFolders()) {
+        const std::string& here = GetUserPath(folder.path);
+        if (const auto rest = RestUnder(path, here)) {
+            return here + *rest;
+        }
+    }
+    const std::string plain = Slashed(path);
+    for (const auto& folder : UserFolders()) {
+        const std::string& here = GetUserPath(folder.path);
+        if (here.empty()) {
+            continue;
+        }
+        for (const auto& next : folder.followed) {
+            const std::string mark = std::string(folder.name) + std::string(next);
+            const std::size_t at = next.empty()
+                                       ? (plain.ends_with(mark) ? plain.size() - mark.size() : std::string::npos)
+                                       : plain.rfind(mark);
+            if (at != std::string::npos) {
+                return here + plain.substr(at + folder.name.size());
+            }
+        }
+    }
+    return path;
+}
+
+void MakeHostPath(const std::string& path) {
+    for (const auto& folder : UserFolders()) {
+        const auto rest = RestUnder(path, GetUserPath(folder.path));
+        if (rest && !rest->empty() && !Exists(path)) {
+            LOG_WARNING(Common_Filesystem, "a state's save folder isn't here, made: {}", *rest);
+            CreateFullPath(path);
+        }
+    }
 }
 
 const std::string& GetUserPath(UserPath path) {
